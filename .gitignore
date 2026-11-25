@@ -1,0 +1,13 @@
+# Python
+__pycache__/
+*.pyc
+.mypy_cache/
+.venv/
+
+# Data & generated artifacts
+dataset/
+poc_output/
+output.png
+
+# Notebooks
+.ipynb_checkpoints/

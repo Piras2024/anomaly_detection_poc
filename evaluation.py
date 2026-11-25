@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Evaluation for the PatchCore POC (study §4 go/no-go criteria).
+
+Threshold = (1 - FPR target) quantile of validation-good scores -> empirical
+FPR at or below target. Metrics per run: image AUROC (validation-good as
+negatives, scraps as positives), F1-max, per-defect-family recall at the
+threshold, empirical FPR, latency (median/p95 over warm scoring passes).
+
+Runs live in poc_output/runs/{timestamp}_{condition}_{config}/ with
+scores.csv + metrics.json; `summary_table` rebuilds the cross-run summary
+from those files.
+
+Import-safe: no module-level side effects.
+"""
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from sklearn.metrics import roc_auc_score
+
+
+def evaluate_run(res, fpr_target=0.02):
+    """Metrics dict for one run's scores DataFrame (as written by runner.run)."""
+    val = res[(res.bucket == "val") & (res.subset == "good")].score
+    scrap = res[res.subset == "scrap"]
+    thr = float(np.quantile(val, 1 - fpr_target))
+    fpr = float((val >= thr).mean())
+    y = np.r_[np.zeros(len(val)), np.ones(len(scrap))]
+    s = np.r_[val, scrap.score]
+    recall = scrap.groupby("defect").score.apply(lambda x: float((x >= thr).mean())).to_dict()
+    cands = np.unique(np.quantile(s, np.linspace(0.01, 0.99, 99)))
+    prec = np.array([(s >= t)[y == 1].sum() / max(1, (s >= t).sum()) for t in cands])
+    rec = np.array([(s >= t)[y == 1].sum() / max(1, (y == 1).sum()) for t in cands])
+    f1 = 2 * prec * rec / np.maximum(1e-9, prec + rec)
+    lat = res.latency_ms.dropna()
+    return dict(threshold=round(thr, 4), fpr=round(fpr, 4),
+                auroc=round(float(roc_auc_score(y, s)), 4),
+                f1_max=round(float(f1.max()), 4),
+                median_ms=round(float(lat.median()), 1) if len(lat) else None,
+                p95_ms=round(float(lat.quantile(0.95)), 1) if len(lat) else None,
+                **{f"recall_{k}": round(v, 3) for k, v in sorted(recall.items())})
+
+
+def summary_table(runs_dir):
+    """Rebuild the cross-run summary from runs/*/metrics.json."""
+    rows = []
+    for mf in sorted(Path(runs_dir).glob("*/metrics.json")):
+        m = json.load(open(mf))
+        m["run"] = mf.parent.name
+        rows.append(m)
+    df = pd.DataFrame(rows)
+    if len(df):
+        first = ["condition", "config", "run"]
+        df = df[first + [c for c in df.columns if c not in first]]
+        df = df.sort_values(["condition", "config"]).reset_index(drop=True)
+    return df
+
+
+def resb_sensitivity(res, fpr_target=0.02, manifest=None):
+    """Threshold/recall recomputed with ResB-coded validation-good images
+    excluded (they may be real rejects mislabeled as good — QA question §7.4).
+    Headline metrics stay unchanged until QA reconciles the codes."""
+    val = res[(res.bucket == "val") & (res.subset == "good")].copy()
+    scrap = res[res.subset == "scrap"]
+    rc = manifest.set_index("rel_path").res_code.astype(str)
+    val["resb"] = val.rel_path.map(rc).str.upper().str.startswith("B", na=False)
+    thr_all = float(np.quantile(val.score, 1 - fpr_target))
+    val_clean = val[~val.resb]
+    thr_clean = float(np.quantile(val_clean.score, 1 - fpr_target))
+    return dict(n_resb=int(val.resb.sum()),
+                thr_all=thr_all, thr_clean=thr_clean,
+                fpr_all=float((val.score >= thr_all).mean()),
+                fpr_clean=float((val_clean.score >= thr_clean).mean()),
+                recall={d: (float((s >= thr_all).mean()), float((s >= thr_clean).mean()))
+                        for d, s in scrap.groupby("defect").score})
+
+
+def gray_zone_report(res, fpr_target=0.02):
+    """Borderline/gray-zone images above the good threshold for one run.
+    Returns None when the run has no gray bucket."""
+    gray = res[res.split == "gray"]
+    if len(gray) == 0:
+        return None
+    val = res[(res.bucket == "val") & (res.subset == "good")].score
+    thr = float(np.quantile(val, 1 - fpr_target))
+    flagged = gray[gray.score >= thr]
+    return dict(total=len(gray), flagged=len(flagged), threshold=thr,
+                paths=[Path(p).name for p in flagged.rel_path])
