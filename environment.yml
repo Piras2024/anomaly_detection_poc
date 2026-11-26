@@ -77,6 +77,7 @@ dependencies:
       - pure-eval==0.2.4
       - pygments==2.21.0
       - pyparsing==3.3.3
+      - pytest==8.3.4
       - python-dateutil==4.0.0
       - pyzmq==27.3.0
       - referencing==0.37.0

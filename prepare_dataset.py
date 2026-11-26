@@ -47,7 +47,7 @@ FNAME_RE = re.compile(
 )
 REAL_DEFECTS = ["bave", "ammaccatura", "graffio", "scalino", "centrali"]
 GRAY_TAGS = {"dubbio", "sporco", "accettabile"}
-EMPTY_REC = dict(tray="", pos="", area="", res="", scc="", ts="")
+EMPTY_REC = {"tray": "", "pos": "", "area": "", "res": "", "scc": "", "ts": ""}
 
 
 def canon_tag(tag):
@@ -58,7 +58,7 @@ def canon_tag(tag):
         return "ammaccatura"
     if t.startswith("graffi"):
         return "graffio"
-    if t.startswith("dubb") or t.startswith("buon"):
+    if t.startswith(("dubb", "buon")):
         return "dubbio"
     return t
 
@@ -125,14 +125,13 @@ def parse_rows():
                         flags.append("pos_nonnumeric")
                     if folder_subset == "good" and rec["res"].upper().startswith("B"):
                         flags.append("resb_in_good")
-                rows.append(dict(
-                    filename=fname, orig_rel_path=str(p.relative_to(ROOT)), condition=condition,
-                    subset=subset, defect=defect, all_tags=all_tags,
-                    tray=rec["tray"], pos=rec["pos"], area=rec["area"], res_code=rec["res"],
-                    scc=rec["scc"], timestamp=rec["ts"],
-                    qa_flags=";".join(flags),
-                    in_poc=("area_not_1" not in flags),
-                ))
+                rows.append({"filename": fname, "orig_rel_path": str(p.relative_to(ROOT)), "condition": condition,
+                             "subset": subset, "defect": defect, "all_tags": all_tags,
+                             "tray": rec["tray"], "pos": rec["pos"], "area": rec["area"], "res_code": rec["res"],
+                             "scc": rec["scc"], "timestamp": rec["ts"],
+                             "qa_flags": ";".join(flags),
+                             "in_poc": ("area_not_1" not in flags),
+                             })
     return pd.DataFrame(rows)
 
 

@@ -8,22 +8,22 @@ the mean of the top-k tile scores. Tiles are filtered by the measured piece
 bbox (+ pad) since fixed-fixture framing leaves empty background tiles.
 
 Latency rule (unified with the global configs): only model forward + k-NN
-scoring + canvas aggregation are timed — PNG decode, crop and tile-tensor
-prep are excluded. First scored image is warmup (NaN latency), same as the
-global-config branch.
+scoring + canvas aggregation are timed — PNG decode, rotation warp, crop and
+tile-tensor prep are excluded. First scored image is warmup (NaN latency),
+same as the global-config branch.
 
 Import-safe: no module-level side effects.
 """
 import time
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import torch
 import torch.nn.functional as F
-from scipy import ndimage
 from PIL import Image
+from scipy import ndimage
 
+from framing import load_aligned
 from patchcore import DEVICE, MEAN, STD
 
 
@@ -37,8 +37,13 @@ def tile_positions(H, W, ts, stride):
     return ys, xs
 
 
-def load_gray(path, crop=None, frame_w=2592, frame_h=1944):
-    img = Image.open(path).convert("L")
+def load_gray(path, crop=None, align_row=None, frame_w=2592, frame_h=1944):
+    """Grayscale array; `align_row` (a manifest row with rot_deg/bbox columns)
+    triggers the canonical-rotation warp before the crop (framing.load_aligned)."""
+    if align_row is not None:
+        img = load_aligned(path, align_row)
+    else:
+        img = Image.open(path).convert("L")
     if crop is not None:
         x, y, w = crop
         img = img.crop((int(x), int(y), min(frame_w, int(x) + int(w)), min(frame_h, int(y) + int(w))))
@@ -62,11 +67,14 @@ def tile_keeps(row, ty, tx, ts, ox=0, oy=0, pad_px=100):
 
 @torch.no_grad()
 def score_image_tiled(extractor, bank, path, cfg, crop=None, row=None,
-                      tile_topk=3, pad_px=100, score_sigma=4.0, device=None):
+                      tile_topk=3, pad_px=100, score_sigma=4.0, device=None,
+                      rotation=False):
     """Score one image at native resolution. Returns (image_score, anomaly
-    canvas at native resolution, latency_ms over model forward + scoring)."""
+    canvas at native resolution, latency_ms over model forward + scoring).
+    `rotation=True` warps the frame to the canonical bolt-hole orientation
+    first (requires `row`, the manifest row carrying rot_deg/bbox)."""
     device = device or DEVICE
-    img = load_gray(path, crop)
+    img = load_gray(path, crop, align_row=row if (rotation and row is not None) else None)
     H, W = img.shape
     ts, stride = cfg["tile_size"], cfg["tile_stride"]
     ys, xs = tile_positions(H, W, ts, stride)

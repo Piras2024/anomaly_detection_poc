@@ -12,10 +12,10 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from matplotlib.patches import Rectangle
+from matplotlib.patches import Patch, Rectangle
 from PIL import Image
 
-from framing import FRAME_H, FRAME_W
+from framing import FRAME_H, FRAME_W, hole_centroids, load_aligned
 
 
 def audit_plots(manifest):
@@ -35,24 +35,110 @@ def audit_plots(manifest):
     return fig
 
 
-def crop_overlay(manifest, crop_rects, root, preview_w=324):
-    """Fixed crop rectangles drawn over raw frames (good images, 4 per condition)."""
+def crop_overlay(manifest, crop_rects, root, preview_w=324, n_per_cond=4, cols=4, seed=0):
+    """Crop framing QA: per condition, a seeded random sample of n_per_cond
+    in-POC good images, each shown as an adjacent [raw | applied crop] pair.
+    The raw panel draws the crop rectangles: red solid = condition-level rect
+    (median-centered); orange dashed = the crop registered for that image
+    (own measured center). The crop panel shows exactly the registered region
+    the pipeline uses, downscaled to preview_w. `cols` is the number of panel
+    columns (even; two image pairs per row at the default 4)."""
     scale = preview_w / FRAME_W
     preview_h = round(FRAME_H * scale)
-    fig, axes = plt.subplots(2, 4, figsize=(14, 7))
-    for ax, (i, r) in zip(axes.ravel(),
-                          manifest[manifest.subset == "good"].groupby("condition").head(4).iterrows()):
-        img = np.asarray(Image.open(Path(root) / r.rel_path).convert("L").resize((preview_w, preview_h)))
-        ax.imshow(img, cmap="gray")
+    pool = manifest[(manifest.subset == "good") & manifest.in_poc]
+    sampled = [g.sample(n=min(n_per_cond, len(g)), random_state=seed)
+               for _, g in pool.groupby("condition")]
+    sub = pd.concat(sampled) if sampled else pool.iloc[0:0]
+    pairs_per_row = max(1, cols // 2)
+    panel_cols = 2 * pairs_per_row
+    rows_n = max(1, int(np.ceil(len(sub) / pairs_per_row)))
+    fig, axes = plt.subplots(rows_n, panel_cols, figsize=(3.2 * panel_cols, 2.4 * rows_n),
+                             squeeze=False)
+    flat = np.array(axes).ravel()
+    used = set()
+    for p, (_, r) in enumerate(sub.iterrows()):
+        idx = (p // pairs_per_row) * panel_cols + 2 * (p % pairs_per_row)
+        raw_ax, crop_ax = flat[idx], flat[idx + 1]
+        used.update((idx, idx + 1))
+        img = Image.open(Path(root) / r.rel_path).convert("L")
+        raw_ax.imshow(np.asarray(img.resize((preview_w, preview_h))), cmap="gray")
         rect = crop_rects.get(r.condition)
         if rect is not None and rect["mode"] == "fixed":
-            ax.add_patch(Rectangle((rect["x"] * scale, rect["y"] * scale),
-                                   rect["w"] * scale, rect["w"] * scale, ec="red", lw=1.5, fill=False))
-            ax.set_title(f"{r.condition} fixed crop", fontsize=9)
+            raw_ax.add_patch(Rectangle((rect["x"] * scale, rect["y"] * scale),
+                                       rect["w"] * scale, rect["w"] * scale,
+                                       ec="red", lw=1.5, fill=False))
+            raw_ax.set_title(f"{r.condition} · {Path(r.rel_path).stem[-24:]}", fontsize=7)
         else:
-            ax.set_title(f"{r.condition} ({rect['mode'] if rect else 'no crop'})", fontsize=9)
+            raw_ax.set_title(f"{r.condition} · {rect['mode'] if rect else 'no crop'}", fontsize=7)
+        if pd.notna(r.crop_w) and r.crop_w > 0:
+            x, y, w = int(r.crop_x), int(r.crop_y), int(r.crop_w)
+            raw_ax.add_patch(Rectangle((x * scale, y * scale), w * scale, w * scale,
+                                       ec="orange", lw=1.2, ls="--", fill=False))
+            crop = img.crop((x, y, min(FRAME_W, x + w), min(FRAME_H, y + w)))
+            crop_ax.imshow(np.asarray(crop.resize((preview_w, preview_w))), cmap="gray")
+        raw_ax.axis("off")
+        crop_ax.axis("off")
+    for i, ax in enumerate(flat):
+        if i not in used:
+            ax.clear()
         ax.axis("off")
-    plt.suptitle("fixed crop rectangles over raw frames")
+    plt.suptitle("crop framing QA — raw frames with rects (left) and their applied crops (right)")
+    plt.tight_layout(rect=(0, 0.035, 1, 1))
+    fig.legend(handles=[Patch(ec="red", fill=False, label="condition-fixed crop"),
+                        Patch(ec="orange", ls="--", fill=False, label="applied per-image crop")],
+               loc="lower center", ncol=2, frameon=False, fontsize=8)
+    return fig
+
+
+def rot_overlay(manifest, root, n=8, downscale=4, seed=42, cols=4):
+    """Rotation-alignment QA (canonical bolt-hole registration): n sampled
+    in-POC images with a valid bolt-hole angle, each shown as a [raw |
+    aligned] pair of the applied crop region. Raw panels mark the detected
+    hole centroids; aligned panels draw the canonical bolt directions
+    (0/90/180/270°) — holes off the crosshair mean a registration bug (wrong
+    fold, flipped sign, bad pivot), not a model problem. Returns the figure,
+    or None when no image has a valid angle yet."""
+    pool = manifest[manifest.in_poc & manifest.rot_ok.astype(bool)]
+    if pool.empty:
+        print("no rotation-aligned images — run framing.ensure first")
+        return None
+    sub = pool.sample(n=min(n, len(pool)), random_state=seed)
+    pairs_per_row = max(1, cols // 2)
+    panel_cols = 2 * pairs_per_row
+    rows_n = max(1, int(np.ceil(len(sub) / pairs_per_row)))
+    fig, axes = plt.subplots(rows_n, panel_cols, figsize=(3.2 * panel_cols, 2.4 * rows_n),
+                             squeeze=False)
+    flat = np.array(axes).ravel()
+    used = set()
+    for p, (_, r) in enumerate(sub.iterrows()):
+        idx = (p // pairs_per_row) * panel_cols + 2 * (p % pairs_per_row)
+        raw_ax, al_ax = flat[idx], flat[idx + 1]
+        used.update((idx, idx + 1))
+        img = Image.open(Path(root) / r.rel_path).convert("L")
+        small = np.asarray(img)[::downscale, ::downscale]
+        d = float(r.bbox_d)
+        cx = float(r.bbox_x) + d / 2
+        cy = float(r.bbox_y) + d / 2
+        cents = hole_centroids(small, cx, cy, d / 2, downscale=downscale)
+        x, y, w = int(r.crop_x), int(r.crop_y), int(r.crop_w)
+        box = (x, y, min(FRAME_W, x + w), min(FRAME_H, y + w))
+        raw_ax.imshow(np.asarray(img.crop(box)), cmap="gray")
+        for hx, hy in cents:
+            raw_ax.plot(hx - x, hy - y, "r+", ms=6, mew=1)
+        raw_ax.set_title(f"raw · rot {r.rot_deg:.1f}° · {Path(r.rel_path).stem[-20:]}", fontsize=6)
+        al_ax.imshow(np.asarray(load_aligned(Path(root) / r.rel_path, r).crop(box)), cmap="gray")
+        for a in (0, 90, 180, 270):
+            dx_, dy_ = np.cos(np.radians(a)), np.sin(np.radians(a))
+            al_ax.plot([cx - x, cx - x + (d / 2) * dx_], [cy - y, cy - y + (d / 2) * dy_],
+                       "c-", lw=0.7, alpha=0.7)
+        al_ax.set_title(f"aligned · holes {int(r.rot_n_holes)}", fontsize=6)
+        for ax in (raw_ax, al_ax):
+            ax.axis("off")
+    for i, ax in enumerate(flat):
+        if i not in used:
+            ax.clear()
+        ax.axis("off")
+    plt.suptitle("rotation alignment QA — raw with hole centroids vs aligned with canonical crosshair (option 3a)")
     plt.tight_layout()
     return fig
 
@@ -154,7 +240,8 @@ def contact_sheet(run_dir, root, n=50, normalize=False, cols=6):
         print("no maps file for", run_dir)
         return None
     maps = np.load(maps_file)
-    index = json.load(open(index_file))
+    with open(index_file) as f:
+        index = json.load(f)
     count = min(n, len(index))
     if count == 0:
         print("empty maps index for", run_dir)

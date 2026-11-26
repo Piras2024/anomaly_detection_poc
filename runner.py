@@ -3,23 +3,27 @@
 
 One `run()` call executes a single (condition, config) experiment end to end:
 split rows -> memory bank (cached) -> score val/test/gray buckets -> per-run
-artifacts. All knobs live in `PocConfig` + the EXPERIMENTS matrix; nothing is
-read from notebook globals.
+artifacts. Study constants live in `PocConfig`; experiment parameters come in
+fully specified via the design (no presets, no defaults: an empty design runs
+nothing); nothing is read from notebook globals.
 
 Artifacts (per run dir poc_output/runs/{stamp}_{condition}_{config}/):
-  config.json   resolved config: EXPERIMENTS entry + overrides + PocConfig
+  config.json   resolved config: design entry + PocConfig + bank recipe
+                (+ tile_overlap_px when the entry is a tiling one,
+                + rotation_register stats)
   scores.csv    per-image condition/config/bucket/subset/defect/score/latency
   metrics.json  evaluate_run() output (threshold, FPR, AUROC, recall, latency)
   maps.npz(+_index.json)  deterministic sample of test anomaly maps
 Banks are cached across runs in poc_output/banks/, keyed by
-bank_{condition}_{config}_{hash8}.pt where the hash covers the resolved
-config, backbone, coreset ratio and the training file list — changed knobs or
-splits produce a new key automatically, so stale banks can't be reused.
-`load_bank` additionally validates backbone/layers/tiling metadata.
+bank_{condition}_{config}_{hash8}.pt where the hash covers the condition,
+config name, the sorted training file list and the bank recipe — changed
+knobs, splits or framing changes produce a new key automatically, so stale
+banks can't be reused. `load_bank` validates the expected bank recipe:
+completeness of the saved meta first, then a field-by-field comparison.
 
 Latency rule (unified for tiling and global configs): model forward + k-NN
-scoring + map aggregation only; PNG decode/crop/resize/tensor prep excluded;
-the first scored image (or batch) is warmup (NaN latency).
+scoring + map aggregation only; PNG decode/rotation warp/crop/resize/tensor
+prep excluded; the first scored image (or batch) is warmup (NaN latency).
 
 Import-safe: no module-level side effects beyond the torch device query.
 """
@@ -38,21 +42,29 @@ from scipy import ndimage
 from torch.utils.data import DataLoader
 from tqdm.auto import tqdm
 
-from patchcore import (DEVICE, MemoryBank, PatchFeatureExtractor, PocImageDataset,
-                       default_pool_max, greedy_coreset, load_bank, pool_cap,
-                       save_bank, set_seed)
-from framing import crop_of
-from tiling import load_gray, make_tile_tensor, score_image_tiled, tile_keeps, tile_positions
 from evaluation import evaluate_run
-
-EXPERIMENTS = {
-    "c1": dict(input_size=448, layers=("layer2", "layer3"), crop=False, tiling=False),
-    "c2": dict(input_size=768, layers=("layer2", "layer3"), crop=False, tiling=False),
-    "c3": dict(input_size=768, layers=("layer1", "layer2"), crop=False, tiling=False),
-    "c4": dict(layers=("layer2", "layer3"), tiling=True, tile_size=512, tile_stride=384, crop=True),
-    "c5": dict(input_size=768, layers=("layer2", "layer3"), crop=True,  tiling=False),
-    "c6": dict(input_size=768, layers=("layer1", "layer2"), crop=True,  tiling=False),
-}
+import framing
+from framing import crop_of
+from patchcore import (
+    DEVICE,
+    MemoryBank,
+    PatchFeatureExtractor,
+    PocImageDataset,
+    bank_recipe,
+    default_pool_max,
+    finalize_pool,
+    load_bank,
+    pool_cap,
+    save_bank,
+    set_seed,  # noqa: F401 -- re-exported: the notebook calls runner.set_seed
+)
+from tiling import (
+    load_gray,
+    make_tile_tensor,
+    score_image_tiled,
+    tile_keeps,
+    tile_positions,
+)
 
 
 @dataclass
@@ -82,101 +94,118 @@ def find_root():
     return p
 
 
-def new_run_dir(runs_dir, condition, cfg_name):
+def new_run_dir(runs_dir, condition, name):
     stamp = time.strftime("%Y%m%d_%H%M%S")
-    d = Path(runs_dir) / f"{stamp}_{condition}_{cfg_name}"
+    d = Path(runs_dir) / f"{stamp}_{condition}_{name}"
     d.mkdir(parents=True, exist_ok=True)
     return d
 
 
-def bank_path(banks_dir, condition, cfg_name, cfg, poc, train_rel_paths):
-    """Cache path keyed by everything the bank depends on (config, backbone,
-    coreset ratio, pool caps, training file list)."""
-    payload = json.dumps([condition, cfg_name, cfg, poc.backbone, poc.coreset_ratio,
-                          poc.pool_max_gpu, poc.pool_max_cpu, sorted(train_rel_paths)],
+def bank_path(banks_dir, condition, name, train_rel_paths, recipe):
+    """Cache path keyed by everything the bank depends on: the condition, the
+    config name, the sorted training file list and the bank recipe (the same
+    value stored in the bank meta), so the cache key and the meta can never
+    disagree — any prep or fit knob change produces a new key."""
+    payload = json.dumps([condition, name, sorted(train_rel_paths), recipe],
                          sort_keys=True, default=str)
     h = hashlib.sha256(payload.encode()).hexdigest()[:8]
-    return Path(banks_dir) / f"bank_{condition}_{cfg_name}_{h}.pt"
+    return Path(banks_dir) / f"bank_{condition}_{name}_{h}.pt"
 
 
-def migrate_banks(manifest, root, poc=None, old_banks_dir=None, banks_dir=None, dry_run=False):
-    """One-time import of the flat banks written by the exploratory notebook
-    (poc_output/bank_{condition}_{cfg}.pt) into the hash-keyed banks/ layout
-    used by run(), upgrading their metadata (the old banks predate the
-    backbone/tiling fields that load_bank validates).
+DESIGN_KEYS = {"name", "input_size", "layers", "crop", "rotation", "tiling", "tile_size", "tile_stride"}
 
-    Only bank tensors are migrated — scores/maps stay where they are and are
-    not needed. Requires a framing-augmented manifest (bank keys include the
-    train file list). Idempotent: already-migrated or unknown files are
-    skipped.
 
-    Verification (recommended): rerun one migrated config (e.g. c1) and
-    compare its scores.csv score column with the old
-    poc_output/scores_{tag}.csv — identical scores prove the old bank matches
-    the current pipeline; any difference means that bank was stale (fit before
-    the registration/bank-size change): delete the migrated file and refit
-    with force_refit=True. Configs whose old scores are missing (e.g. c4) have
-    no such proof — prefer refitting them.
+def validate_design(design):
+    """Validate a design (list of fully-specified experiment entries) and
+    return [(name, cfg), ...] in order, failing before anything runs. No
+    defaults: every applicable parameter must be explicit. Errors on unknown
+    or missing keys, non-bool flags, non-string/empty/duplicate/filesystem-
+    unsafe names, and mode-mismatched parameters (`input_size` only for global
+    entries, `tile_size`/`tile_stride` only for tiling ones, with
+    1 <= tile_stride <= tile_size, and `rotation` only for global entries —
+    tiling has no rotation-registered scoring yet).
     """
-    poc = poc or PocConfig()
-    root = Path(root)
-    old_banks_dir = Path(old_banks_dir) if old_banks_dir else root / "poc_output"
-    banks_dir = Path(banks_dir) if banks_dir else old_banks_dir / "banks"
-    banks_dir.mkdir(parents=True, exist_ok=True)
-
-    train_lists = {}
-    for cond in manifest.condition.unique():
-        sub = manifest[(manifest.condition == cond) & manifest.in_poc]
-        rows = sub[(sub.subset == "good") & (sub.split == "train") & ~sub.frame_clipped]
-        train_lists[cond] = sorted(rows.rel_path.tolist())
-
-    moved = []
-    for old in sorted(old_banks_dir.glob("bank_*.pt")):
-        cond, cfg_name = old.stem[len("bank_"):].rsplit("_", 1)
-        if cond not in train_lists or cfg_name not in EXPERIMENTS:
-            print("skip (unknown name):", old.name)
-            continue
-        cfg = EXPERIMENTS[cfg_name]
-        old_meta = torch.load(old, map_location="cpu").get("meta", {})
-        if cfg.get("tiling") and not old_meta.get("tiles"):
-            print(f"skip (meta not a tiling bank): {old.name}")
-            continue
-        if not cfg.get("tiling"):
-            if "layers" not in old_meta:
-                print(f"skip (meta missing layers): {old.name}")
-                continue
-            if list(old_meta["layers"]) != list(tuple(cfg["layers"])):
-                print(f"skip (layers mismatch {old_meta['layers']} vs {list(cfg['layers'])}): {old.name}")
-                continue
-        bp = bank_path(banks_dir, cond, cfg_name, cfg, poc, train_lists[cond])
-        if bp.exists():
-            print("skip (already migrated):", old.name)
-            continue
-        new_meta = dict(pool_patches=old_meta.get("pool_patches"),
-                        bank_patches=old_meta.get("bank_patches"),
-                        ratio=old_meta.get("ratio", poc.coreset_ratio),
-                        layers=list(old_meta["layers"]) if "layers" in old_meta else list(tuple(cfg["layers"])),
-                        backbone=poc.backbone, tiling=bool(cfg.get("tiling")))
-        if cfg.get("tiling"):
-            new_meta.update(tile_size=cfg["tile_size"], tile_stride=cfg["tile_stride"])
+    if not isinstance(design, (list, tuple)):
+        raise TypeError("design must be a list of experiment entries (dicts)")
+    runs, names = [], set()
+    for entry in design:
+        if not isinstance(entry, dict):
+            raise TypeError(f"design entry must be a dict, got: {entry!r}")
+        unknown = sorted(set(entry) - DESIGN_KEYS)
+        if unknown:
+            raise ValueError(f"unknown design keys {unknown} (allowed: {sorted(DESIGN_KEYS)})")
+        name = entry.get("name")
+        if not isinstance(name, str) or not name or "/" in name or "\\" in name:
+            raise ValueError(f"design entry needs a filesystem-safe 'name' string, got: {name!r}")
+        if name in names:
+            raise ValueError(f"duplicate design name: {name}")
+        names.add(name)
+        if not isinstance(entry.get("tiling"), bool):
+            raise TypeError(f"{name}: 'tiling' must be a bool")
+        if not isinstance(entry.get("crop"), bool):
+            raise TypeError(f"{name}: 'crop' must be a bool")
+        if not isinstance(entry.get("rotation"), bool):
+            raise TypeError(f"{name}: 'rotation' must be a bool")
+        layers = entry.get("layers")
+        if (not isinstance(layers, (list, tuple)) or not layers
+                or not all(isinstance(l, str) and l for l in layers)):
+            raise ValueError(f"{name}: 'layers' must be a non-empty list of layer names")
+        cfg = {k: v for k, v in entry.items() if k != "name"}
+        if cfg["tiling"]:
+            if "input_size" in cfg:
+                raise ValueError(f"{name}: 'input_size' does not apply to a tiling entry")
+            if cfg["rotation"]:
+                raise ValueError(f"{name}: 'rotation' does not apply to a tiling entry")
+            ts, stride = cfg.get("tile_size"), cfg.get("tile_stride")
+            if not isinstance(ts, int) or isinstance(ts, bool) or ts <= 0:
+                raise ValueError(f"{name}: 'tile_size' must be a positive int")
+            if (not isinstance(stride, int) or isinstance(stride, bool)
+                    or not 1 <= stride <= ts):
+                raise ValueError(f"{name}: 'tile_stride' must be an int in 1..tile_size")
         else:
-            new_meta.update(input_size=cfg["input_size"])
-        if not dry_run:
-            torch.save({"bank": torch.load(old, map_location="cpu")["bank"], "meta": new_meta}, bp)
-        moved.append((old.name, bp.name))
-        print(f"{'dry-run: ' if dry_run else ''}migrated {old.name} -> {bp.name}")
-    if not moved:
-        print("nothing to migrate")
-    return moved
+            if "tile_size" in cfg or "tile_stride" in cfg:
+                raise ValueError(f"{name}: 'tile_size'/'tile_stride' do not apply to a non-tiling entry")
+            size = cfg.get("input_size")
+            if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
+                raise ValueError(f"{name}: 'input_size' must be a positive int")
+        runs.append((name, cfg))
+    return runs
 
 
-def run(condition, cfg_name, manifest, crop_rects, root, run_dir, banks_dir,
-        poc=None, overrides=None, force_refit=False, keep_maps=None):
-    """Run one (condition, cfg_name) experiment; returns the scores DataFrame.
+def run_design(design, condition, manifest, crop_rects, root, banks_dir,
+               runs_dir=None, poc=None, force_refit=False, keep_maps=None):
+    """Run a whole design: a list of fully-specified experiments (see
+    validate_design); returns {(condition, name): scores DataFrame}.
+
+    No presets and no defaults: an empty design prints a notice, runs nothing
+    and creates no run dirs. Each entry carries every parameter explicitly;
+    its `name` labels the run dir/bank/reports (reusing an existing label with
+    identical parameters reuses the cached bank). Tiling entries report their
+    derived overlap (tile_size - tile_stride) in the banner and in the run's
+    config.json. runs_dir defaults to {root}/poc_output/runs.
+    """
+    runs = validate_design(design)
+    if not runs:
+        print("no experiments in design")
+        return {}
+    runs_dir = Path(runs_dir) if runs_dir else Path(root) / "poc_output" / "runs"
+    results = {}
+    for name, cfg in runs:
+        run_dir = new_run_dir(runs_dir, condition, name)
+        results[(condition, name)] = run(
+            condition, name, cfg, manifest, crop_rects,
+            root=root, run_dir=run_dir, banks_dir=banks_dir,
+            poc=poc, force_refit=force_refit, keep_maps=keep_maps)
+    return results
+
+
+def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
+        poc=None, force_refit=False, keep_maps=None):
+    """Run one (condition, name) experiment from a fully-specified cfg (a
+    design entry as accepted by run_design, minus its 'name' key); returns the
+    scores DataFrame.
 
     manifest must be the framing-augmented one (framing.ensure output).
-    overrides, when given, are merged on top of EXPERIMENTS[cfg_name] (a
-    changed override changes the bank hash automatically).
     """
     poc = poc or PocConfig()
     keep_maps = poc.contact_sheet_n if keep_maps is None else keep_maps
@@ -184,8 +213,11 @@ def run(condition, cfg_name, manifest, crop_rects, root, run_dir, banks_dir,
     run_dir.mkdir(parents=True, exist_ok=True)
     banks_dir.mkdir(parents=True, exist_ok=True)
 
-    cfg = {**EXPERIMENTS[cfg_name], **(overrides or {})}
-    print(f"=== {condition}/{cfg_name} | backbone={poc.backbone} | cfg={cfg}")
+    overlap = cfg["tile_size"] - cfg["tile_stride"] if cfg.get("tiling") else None
+    banner = f"=== {condition}/{name} | backbone={poc.backbone} | cfg={cfg}"
+    if overlap is not None:
+        banner += f" | tile overlap {overlap} px"
+    print(banner)
 
     sub = manifest[(manifest.condition == condition) & manifest.in_poc].copy()
     train_rows = sub[(sub.subset == "good") & (sub.split == "train") & ~sub.frame_clipped].copy()
@@ -195,21 +227,45 @@ def run(condition, cfg_name, manifest, crop_rects, root, run_dir, banks_dir,
 
     pool_max = default_pool_max(poc.pool_max_gpu, poc.pool_max_cpu)
     extractor = PatchFeatureExtractor(poc.backbone, tuple(cfg["layers"])).to(DEVICE).eval()
-    expected_meta = dict(backbone=poc.backbone, layers=list(tuple(cfg["layers"])),
-                         tiling=bool(cfg.get("tiling")))
-    bp = bank_path(banks_dir, condition, cfg_name, cfg, poc, train_rows.rel_path.tolist())
-    json.dump(dict(condition=condition, cfg_name=cfg_name, config=cfg, poc=asdict(poc),
-                   overrides=overrides or {}, force_refit=force_refit, bank=bp.name),
-              open(run_dir / "config.json", "w"), indent=2, default=str)
+    rot_stats = {"requested": bool(cfg["rotation"])}
+    if cfg["rotation"]:
+        rot_ok = sub.rot_ok.astype(bool)
+        rot_stats.update(n_aligned=int(rot_ok.sum()), n_fallback=int((~rot_ok).sum()))
+        print(f"rotation register: {rot_stats['n_aligned']}/{len(sub)} images aligned | "
+              f"{rot_stats['n_fallback']} fallback -> angle 0 (flagged in manifest)")
+        if rot_stats["n_aligned"] == 0:
+            print("WARNING: no image has a valid bolt-hole angle — this condition may have no "
+                  "alignment reference (e.g. non_forate); every image is scored unaligned. "
+                  "Drop 'rotation' from the design entry for such conditions.")
+    rect = crop_rects.get(condition)
+    crop_side = int(rect["w"]) if cfg["crop"] and rect is not None and rect["mode"] == "fixed" else None
+    tiling = bool(cfg["tiling"])
+    recipe = bank_recipe(
+        poc.backbone, list(cfg["layers"]), tiling,
+        rotation=False if tiling else bool(cfg["rotation"]),
+        input_size=None if tiling else cfg["input_size"],
+        tile_size=cfg["tile_size"] if tiling else None,
+        tile_stride=cfg["tile_stride"] if tiling else None,
+        crop_mode=poc.crop_mode, crop_margin_px=poc.crop_margin_px, crop_side=crop_side,
+        tile_pad_px=poc.tile_pad_px if tiling else None,
+        coreset_ratio=poc.coreset_ratio, pool_seed=0,
+        pool_max_gpu=poc.pool_max_gpu, pool_max_cpu=poc.pool_max_cpu)
+    bp = bank_path(banks_dir, condition, name, train_rows.rel_path.tolist(), recipe)
+    with open(run_dir / "config.json", "w") as f:
+        json.dump({"condition": condition, "cfg_name": name, "config": cfg, "poc": asdict(poc),
+                   "force_refit": force_refit, "bank": bp.name, "recipe": recipe,
+                   "pipeline_version": framing.PIPELINE_VERSION, "rotation_register": rot_stats,
+                   **({"tile_overlap_px": overlap} if overlap is not None else {})},
+                  f, indent=2, default=str)
 
     recs = {}
     if cfg.get("tiling"):
         if bp.exists() and not force_refit:
-            bank = load_bank(bp, expected_meta=expected_meta)
+            bank = load_bank(bp, expected_recipe=recipe)
         else:
             bank = MemoryBank()
             pool_feats, pool_budget = [], None
-            rng = np.random.default_rng(0)
+            rng = np.random.default_rng(recipe["pool_seed"])
             for _, row in tqdm(list(train_rows.iterrows()), desc="train tiles", leave=False):
                 crop = crop_of(row) if cfg["crop"] else None
                 img = load_gray(root / row.rel_path, crop)
@@ -231,15 +287,7 @@ def run(condition, cfg_name, manifest, crop_rects, root, run_dir, banks_dir,
                         fm = f[j].permute(1, 2, 0).reshape(-1, f.shape[1])
                         idx = rng.choice(fm.shape[0], size=min(k, fm.shape[0]), replace=False)
                         pool_feats.append(fm[idx].cpu().numpy())
-            if DEVICE.type == "cuda" and pool_feats:
-                torch.cuda.empty_cache()
-            pool = torch.from_numpy(np.concatenate(pool_feats)[:pool_budget].astype(np.float32)).to(DEVICE)
-            bank.bank = greedy_coreset(pool, ratio=poc.coreset_ratio)
-            bank.meta = dict(pool_patches=int(pool.shape[0]), bank_patches=int(bank.bank.shape[0]),
-                             ratio=poc.coreset_ratio, pool_seed=0, backbone=poc.backbone,
-                             layers=list(tuple(cfg["layers"])), tiling=True,
-                             tile_size=cfg["tile_size"], tile_stride=cfg["tile_stride"])
-            print("memory bank:", bank.meta)
+            bank.bank, bank.meta = finalize_pool(pool_feats, recipe, pool_budget, DEVICE)
             save_bank(bank, bp)
 
         for bucket, rows in [("val", val_rows), ("test", test_rows), ("gray", gray_rows)]:
@@ -249,10 +297,11 @@ def run(condition, cfg_name, manifest, crop_rects, root, run_dir, banks_dir,
                 score, canvas, lat_ms = score_image_tiled(
                     extractor, bank, root / row.rel_path, cfg, crop=crop,
                     row=row if crop else None, tile_topk=poc.tile_topk,
-                    pad_px=poc.tile_pad_px, score_sigma=poc.score_sigma)
-                out.append(dict(row=row, score=score,
-                                latency_ms=np.nan if k_img == 0 else lat_ms,
-                                cmap=canvas[::4, ::4]))
+                    pad_px=poc.tile_pad_px, score_sigma=poc.score_sigma,
+                    rotation=bool(cfg["rotation"]))
+                out.append({"row": row, "score": score,
+                            "latency_ms": np.nan if k_img == 0 else lat_ms,
+                            "cmap": canvas[::4, ::4]})
             recs[bucket] = out
     else:
         S = cfg["input_size"]
@@ -267,18 +316,18 @@ def run(condition, cfg_name, manifest, crop_rects, root, run_dir, banks_dir,
                 df_.loc[:, ["crop_x", "crop_y", "crop_w"]] = np.nan
 
         def loader(rows):
-            return DataLoader(PocImageDataset(rows, S, root), batch_size=8, num_workers=0, shuffle=False)
+            return DataLoader(PocImageDataset(rows, S, root, rotation=bool(cfg["rotation"])),
+                              batch_size=8, num_workers=0, shuffle=False)
 
         if bp.exists() and not force_refit:
-            bank = load_bank(bp, expected_meta=expected_meta)
+            bank = load_bank(bp, expected_recipe=recipe)
         else:
-            bank = MemoryBank().fit(extractor, loader(train_rows), coreset_ratio=poc.coreset_ratio,
-                                    pool_max=pool_max, extra_meta=dict(tiling=False, input_size=S))
+            bank = MemoryBank().fit(extractor, loader(train_rows), recipe=recipe, pool_max=pool_max)
             save_bank(bank, bp)
 
         for bucket, rows in [("val", val_rows), ("test", test_rows), ("gray", gray_rows)]:
-            out, seen = [], 0
-            for x, idx in tqdm(loader(rows), desc=f"scoring {bucket}", leave=False):
+            out = []
+            for seen, (x, idx) in enumerate(tqdm(loader(rows), desc=f"scoring {bucket}", leave=False)):
                 t0 = time.perf_counter()
                 f = extractor(x.to(DEVICE))
                 for j in range(f.shape[0]):
@@ -287,22 +336,21 @@ def run(condition, cfg_name, manifest, crop_rects, root, run_dir, banks_dir,
                                          mode="bilinear", align_corners=False)[0, 0].numpy()
                     amap = ndimage.gaussian_filter(amap, poc.score_sigma)
                     r = rows.iloc[int(idx[j])]
-                    out.append(dict(row=r, score=float(amap.max()), cmap=amap, latency_ms=np.nan))
+                    out.append({"row": r, "score": float(amap.max()), "cmap": amap, "latency_ms": np.nan})
                 per = (time.perf_counter() - t0) / x.shape[0] * 1000.0
                 if seen >= 1:
                     for rec in out[-x.shape[0]:]:
                         rec["latency_ms"] = per
-                seen += 1
             recs[bucket] = out
 
     out_rows = []
     for bucket, bucket_recs in recs.items():
         for r in bucket_recs:
             row = r["row"]
-            out_rows.append(dict(condition=condition, config=cfg_name, bucket=bucket,
-                                 subset=row.subset, split=row.split, defect=row.defect,
-                                 rel_path=row.rel_path, score=r["score"],
-                                 latency_ms=r["latency_ms"]))
+            out_rows.append({"condition": condition, "config": name, "bucket": bucket,
+                             "subset": row.subset, "split": row.split, "defect": row.defect,
+                             "rel_path": row.rel_path, "score": r["score"],
+                             "latency_ms": r["latency_ms"]})
     res = pd.DataFrame(out_rows)
     res.to_csv(run_dir / "scores.csv", index=False)
 
@@ -313,10 +361,12 @@ def run(condition, cfg_name, manifest, crop_rects, root, run_dir, banks_dir,
             test_recs = [test_recs[i] for i in sorted(rng.sample(range(len(test_recs)), keep_maps))]
         np.savez_compressed(run_dir / "maps.npz",
                             **{f"map_{i:03d}": r["cmap"].astype(np.float16) for i, r in enumerate(test_recs)})
-        json.dump([r["row"].rel_path for r in test_recs], open(run_dir / "maps_index.json", "w"))
+        with open(run_dir / "maps_index.json", "w") as f:
+            json.dump([r["row"].rel_path for r in test_recs], f)
 
-    metrics = dict(condition=condition, config=cfg_name, **evaluate_run(res, poc.fpr_target))
-    json.dump(metrics, open(run_dir / "metrics.json", "w"), indent=2)
+    metrics = {"condition": condition, "config": name, **evaluate_run(res, poc.fpr_target)}
+    with open(run_dir / "metrics.json", "w") as f:
+        json.dump(metrics, f, indent=2)
 
     lat = res.latency_ms.dropna()
     if len(lat):

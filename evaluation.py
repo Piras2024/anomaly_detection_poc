@@ -46,7 +46,8 @@ def summary_table(runs_dir):
     """Rebuild the cross-run summary from runs/*/metrics.json."""
     rows = []
     for mf in sorted(Path(runs_dir).glob("*/metrics.json")):
-        m = json.load(open(mf))
+        with open(mf) as f:
+            m = json.load(f)
         m["run"] = mf.parent.name
         rows.append(m)
     df = pd.DataFrame(rows)
@@ -68,12 +69,12 @@ def resb_sensitivity(res, fpr_target=0.02, manifest=None):
     thr_all = float(np.quantile(val.score, 1 - fpr_target))
     val_clean = val[~val.resb]
     thr_clean = float(np.quantile(val_clean.score, 1 - fpr_target))
-    return dict(n_resb=int(val.resb.sum()),
-                thr_all=thr_all, thr_clean=thr_clean,
-                fpr_all=float((val.score >= thr_all).mean()),
-                fpr_clean=float((val_clean.score >= thr_clean).mean()),
-                recall={d: (float((s >= thr_all).mean()), float((s >= thr_clean).mean()))
-                        for d, s in scrap.groupby("defect").score})
+    return {"n_resb": int(val.resb.sum()),
+            "thr_all": thr_all, "thr_clean": thr_clean,
+            "fpr_all": float((val.score >= thr_all).mean()),
+            "fpr_clean": float((val_clean.score >= thr_clean).mean()),
+            "recall": {d: (float((s >= thr_all).mean()), float((s >= thr_clean).mean()))
+                       for d, s in scrap.groupby("defect").score}}
 
 
 def gray_zone_report(res, fpr_target=0.02):
@@ -85,5 +86,5 @@ def gray_zone_report(res, fpr_target=0.02):
     val = res[(res.bucket == "val") & (res.subset == "good")].score
     thr = float(np.quantile(val, 1 - fpr_target))
     flagged = gray[gray.score >= thr]
-    return dict(total=len(gray), flagged=len(flagged), threshold=thr,
-                paths=[Path(p).name for p in flagged.rel_path])
+    return {"total": len(gray), "flagged": len(flagged), "threshold": thr,
+            "paths": [Path(p).name for p in flagged.rel_path]}

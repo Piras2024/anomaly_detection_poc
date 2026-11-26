@@ -8,9 +8,15 @@ bounded patch pool (RAM guard) -> greedy farthest-point coreset -> memory bank.
 Test patches are scored by chunked exact k-NN distance to the bank.
 
 Grayscale input is replicated to 3 ImageNet-normalized channels (data are
-8-bit gray). Memory banks are saved with metadata (backbone, layers, tiling
-mode); `load_bank(expected_meta=...)` validates them so a bank can never be
-scored with a mismatched extractor.
+8-bit gray). With `rotation=True` the dataset warps each frame to the
+canonical bolt-hole orientation first (framing.load_aligned; same prep-time
+rule as crop/resize). Every bank carries its bank recipe — the prep-time rule
+its data was prepared under plus its fit parameters (backbone, layers, tiling,
+rotation, geometry, crop, tile pad, framing pipeline version, coreset ratio,
+pool seed, pool caps) — stored as the bank meta alongside the post-fit
+counters; `load_bank(expected_recipe=...)`
+completeness-checks the saved recipe and compares it field by field, so a bank
+can never be scored with mismatched prep or fit knobs.
 
 Import-safe: no module-level side effects (device query only). Call `set_seed`
 once from the entry point.
@@ -23,14 +29,15 @@ os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import numpy as np
 import pandas as pd
-from PIL import Image
-from tqdm.auto import tqdm
-
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 import torchvision
+from PIL import Image
+from torch import nn
 from torch.utils.data import Dataset
+from tqdm.auto import tqdm
+
+from framing import PIPELINE_VERSION, load_aligned
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 MEAN = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
@@ -54,24 +61,29 @@ def default_pool_max(pool_max_gpu=POOL_MAX_GPU, pool_max_cpu=POOL_MAX_CPU, devic
 
 
 class PocImageDataset(Dataset):
-    """Gray PNGs (optional registered crop) resized to a square input, 3-channel
-    normalized. Returns (tensor, positional index)."""
+    """Gray PNGs (optional registered crop, optional canonical-rotation warp)
+    resized to a square input, 3-channel normalized. Returns (tensor,
+    positional index)."""
 
     def __init__(self, rows, input_size, root, mean=None, std=None,
-                 frame_w=2592, frame_h=1944):
+                 frame_w=2592, frame_h=1944, rotation=False):
         self.rows = list(rows.itertuples())
         self.size = input_size
         self.root = Path(root)
         self.mean = MEAN if mean is None else mean
         self.std = STD if std is None else std
         self.frame_w, self.frame_h = frame_w, frame_h
+        self.rotation = rotation
 
     def __len__(self):
         return len(self.rows)
 
     def __getitem__(self, i):
         r = self.rows[i]
-        img = Image.open(self.root / r.rel_path).convert("L")
+        if self.rotation:
+            img = load_aligned(self.root / r.rel_path, r)
+        else:
+            img = Image.open(self.root / r.rel_path).convert("L")
         w = getattr(r, "crop_w", float("nan"))
         if pd.notna(w) and w > 0:
             x, y = int(r.crop_x), int(r.crop_y)
@@ -87,7 +99,7 @@ class PatchFeatureExtractor(nn.Module):
     upsampled to a common grid + 3x3 avg-pool aggregation (paper §3.1).
     layer2+layer3 -> stride 8, layer1+layer2 -> stride 4 (Lever 1)."""
 
-    ORDER = ["layer1", "layer2", "layer3", "layer4"]
+    ORDER = ("layer1", "layer2", "layer3", "layer4")
 
     def __init__(self, backbone, layers):
         super().__init__()
@@ -129,7 +141,7 @@ def pool_cap(feat_dim, pool_max, device=None):
     - fit only with an otherwise idle GPU: the fixed budget is not given back
       if another process holds VRAM (banks are cached, so fits are rare);
     - a different GPU model may resolve a different cap (recorded post-fit as
-      pool_patches in the bank metadata)."""
+      pool_patches in the bank meta)."""
     device = device or DEVICE
     if device.type != "cuda":
         return pool_max
@@ -138,17 +150,85 @@ def pool_cap(feat_dim, pool_max, device=None):
     return max(4096, min(pool_max, cap))
 
 
+def _sq_dist_to_point(pool, a2, p):
+    """Squared euclidean distance of every pool row from point `p` (one GEMV)."""
+    return a2 - 2.0 * (pool @ p) + (p * p).sum()
+
+
 def greedy_coreset(pool, ratio=0.1):
-    """Greedy farthest-point coreset (documented approximation of paper §3.2)."""
+    """Greedy farthest-point coreset (documented approximation of paper §3.2).
+
+    Selection runs entirely on squared distances (sqrt is monotone: argmax and
+    min-updates pick the same points) against one point at a time via GEMV,
+    instead of chunked cdist — same result, far fewer kernel launches."""
     n_sel = max(1, int(pool.shape[0] * ratio))
-    start = torch.cdist(pool, pool.mean(0, keepdim=True), compute_mode="use_mm_for_euclid_dist").argmax()
-    sel = [int(start)]
-    d = chunked_cdist_min(pool, pool[start:start + 1])
+    a2 = (pool * pool).sum(1)
+    start = int(_sq_dist_to_point(pool, a2, pool.mean(0)).argmax())
+    sel = [start]
+    d2 = _sq_dist_to_point(pool, a2, pool[start])
     for _ in tqdm(range(n_sel - 1), desc="coreset", leave=False):
-        j = int(d.argmax())
+        j = int(d2.argmax())
         sel.append(j)
-        d = torch.minimum(d, chunked_cdist_min(pool, pool[j:j + 1]))
+        d2 = torch.minimum(d2, _sq_dist_to_point(pool, a2, pool[j]))
     return pool[torch.tensor(sel)]
+
+
+def finalize_pool(pool_feats, recipe, pool_budget, device=None):
+    """Finalize a patch pool into a coreset bank: concatenate the per-sample
+    pooled features, cap to the pool budget and greedy-coreset it (ratio from
+    the recipe); returns the bank tensor and the finalized meta — the recipe
+    stored as the bank meta plus the post-fit counters. Shared by both fit
+    paths (global loader and tiled pool)."""
+    device = device or DEVICE
+    if device.type == "cuda" and pool_feats:
+        torch.cuda.empty_cache()
+    pool = torch.from_numpy(np.concatenate(pool_feats)[:pool_budget].astype(np.float32)).to(device)
+    bank = greedy_coreset(pool, ratio=recipe["coreset_ratio"])
+    meta = {**recipe, "pool_patches": int(pool.shape[0]), "bank_patches": int(bank.shape[0])}
+    print("memory bank:", meta)
+    return bank, meta
+
+
+RECIPE_KEYS = frozenset({
+    "backbone", "layers", "tiling", "rotation", "input_size", "tile_size", "tile_stride",
+    "crop_mode", "crop_margin_px", "crop_side", "tile_pad_px", "pipeline_version",
+    "coreset_ratio", "pool_seed", "pool_max_gpu", "pool_max_cpu",
+})
+
+
+def bank_recipe(backbone, layers, tiling, rotation, input_size=None, tile_size=None,
+                tile_stride=None, crop_mode=None, crop_margin_px=None, crop_side=None,
+                tile_pad_px=None, pipeline_version=None, coreset_ratio=0.1, pool_seed=0,
+                pool_max_gpu=POOL_MAX_GPU, pool_max_cpu=POOL_MAX_CPU):
+    """Build the bank recipe: the complete identity of a memory bank.
+
+    One flat dict holding the prep-time rule the training data was prepared
+    under (backbone, layers, tiling, rotation, geometry — input size for
+    global entries, tile size + stride for tiled ones — crop mode + crop
+    margin + resolved crop side at fit time, tile pad for tiled entries,
+    framing pipeline version) plus the fit parameters (coreset ratio, pool
+    seed, GPU/CPU pool caps). Every value is explicit; only the framing
+    pipeline version defaults, from framing.PIPELINE_VERSION. crop_side is
+    None when the entry uses content-mode or no crop; tiled entries carry
+    rotation=False (no rotation-registered scoring)."""
+    return {
+        "backbone": backbone,
+        "layers": list(layers),
+        "tiling": tiling,
+        "rotation": rotation,
+        "input_size": input_size,
+        "tile_size": tile_size,
+        "tile_stride": tile_stride,
+        "crop_mode": crop_mode,
+        "crop_margin_px": crop_margin_px,
+        "crop_side": crop_side,
+        "tile_pad_px": tile_pad_px,
+        "pipeline_version": PIPELINE_VERSION if pipeline_version is None else pipeline_version,
+        "coreset_ratio": coreset_ratio,
+        "pool_seed": pool_seed,
+        "pool_max_gpu": pool_max_gpu,
+        "pool_max_cpu": pool_max_cpu,
+    }
 
 
 class MemoryBank:
@@ -160,8 +240,14 @@ class MemoryBank:
         self.meta = {}
 
     @torch.no_grad()
-    def fit(self, extractor, loader, coreset_ratio=0.1, pool_max=POOL_MAX_CPU, extra_meta=None, seed=0):
-        rng = np.random.default_rng(seed)
+    def fit(self, extractor, loader, pool_max=POOL_MAX_CPU, *, recipe):
+        """Fit the patch pool from `loader` and coreset it into the bank.
+
+        The bank recipe (bank_recipe output) is required: the coreset ratio
+        and the pool seed are taken from it and the recipe becomes the bank
+        meta, adding only the post-fit derived counters (pool_patches,
+        bank_patches) on top."""
+        rng = np.random.default_rng(recipe["pool_seed"])
         feats, pool_eff = [], None
         for x, _ in tqdm(loader, desc="patch features", leave=False):
             f = extractor(x.to(self.device))
@@ -173,14 +259,7 @@ class MemoryBank:
             for j in range(B):
                 idx = rng.choice(h * w, size=min(k, h * w), replace=False)
                 feats.append(f[j, idx])
-        if self.device.type == "cuda" and feats:
-            torch.cuda.empty_cache()
-        pool = torch.from_numpy(np.concatenate(feats)[:pool_eff].astype(np.float32)).to(self.device)
-        self.bank = greedy_coreset(pool, ratio=coreset_ratio)
-        self.meta = dict(pool_patches=int(pool.shape[0]), bank_patches=int(self.bank.shape[0]),
-                         ratio=coreset_ratio, pool_seed=seed, layers=list(extractor.layers), backbone=extractor.backbone,
-                         **(extra_meta or {}))
-        print("memory bank:", self.meta)
+        self.bank, self.meta = finalize_pool(feats, recipe, pool_eff, self.device)
         return self
 
     @torch.no_grad()
@@ -194,23 +273,34 @@ def save_bank(bank, path):
     torch.save({"bank": bank.bank.cpu(), "meta": bank.meta}, path)
 
 
-def load_bank(path, device=None, expected_meta=None):
-    """Load a saved bank; when expected_meta is given, fail loudly on any
-    mismatch (backbone/layers/tiling) instead of silently scoring with a
-    mismatched extractor."""
+def _same_value(got, want):
+    """Equality tolerant to list/tuple drift (e.g. layers serialized vs passed)."""
+    if isinstance(got, (list, tuple)) and isinstance(want, (list, tuple)):
+        return list(got) == list(want)
+    return got == want
+
+
+def load_bank(path, device=None, expected_recipe=None):
+    """Load a saved bank; with an expected bank recipe, fail loudly instead of
+    silently scoring with mismatched prep or fit knobs. The saved meta is
+    completeness-checked first (every bank-recipe key present; None is a
+    legitimate value) naming the missing key(s), then compared recipe-vs-
+    recipe field by field: on mismatch one error lists every differing field
+    with got/expected values and instructs to refit."""
     device = device or DEVICE
     saved = torch.load(path, map_location=device)
     bank = MemoryBank(device)
     bank.bank = saved["bank"].to(device)
     bank.meta = saved.get("meta", {})
-    for k, v in (expected_meta or {}).items():
-        got = bank.meta.get(k)
-        if isinstance(v, (list, tuple)) and isinstance(got, (list, tuple)):
-            ok = list(v) == list(got)
-        else:
-            ok = got == v
-        if not ok:
-            raise ValueError(f"{path}: bank was fit with {k}={got!r}, expected {v!r} "
-                             f"— refit with force_refit=True or delete the bank file")
+    if expected_recipe is not None:
+        missing = sorted(RECIPE_KEYS - bank.meta.keys())
+        if missing:
+            raise ValueError(f"{path}: saved meta is not a complete bank recipe — missing "
+                             f"{', '.join(missing)} — refit with force_refit=True or delete the bank file")
+        diffs = [f"{k}: got {bank.meta[k]!r}, expected {expected_recipe[k]!r}"
+                 for k in sorted(RECIPE_KEYS) if not _same_value(bank.meta[k], expected_recipe[k])]
+        if diffs:
+            raise ValueError(f"{path}: bank recipe mismatch — " + "; ".join(diffs)
+                             + " — refit with force_refit=True or delete the bank file")
     print("loaded bank:", path, tuple(bank.bank.shape))
     return bank

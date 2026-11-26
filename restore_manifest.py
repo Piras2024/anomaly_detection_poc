@@ -36,7 +36,7 @@ def canon_tag(t):
     if t.startswith("bav"): return "bave"
     if t.startswith("ammacca"): return "ammaccatura"
     if t.startswith("graffi"): return "graffio"
-    if t.startswith("dubb") or t.startswith("buon"): return "dubbio"
+    if t.startswith(("dubb", "buon")): return "dubbio"
     return t
 
 
@@ -44,7 +44,7 @@ def parse_name(stem):
     m = FNAME_RE.match(stem)
     if m is None:
         raw = [canon_tag(t) for t in re.split(r"[_\s]+", stem) if t.strip()]
-        return dict(tray="", pos="", area="", res="", scc="", ts=""), raw, ["unparsed"]
+        return {"tray": "", "pos": "", "area": "", "res": "", "scc": "", "ts": ""}, raw, ["unparsed"]
     rec = m.groupdict()
     raw = [canon_tag(t) for t in re.split(r"[_\s]+", rec["rest"]) if t.strip()]
     return rec, raw, []
@@ -86,11 +86,11 @@ def main():
         if gray:
             flags.append("gray_tag")
 
-        rows.append(dict(filename=p.name, rel_path=rel, orig_rel_path="", condition=cond,
-                         subset=subset, defect=defect, all_tags=all_tags, tray=rec["tray"],
-                         pos=rec["pos"], area=rec["area"], res_code=rec["res"],
-                         scc=rec["scc"], timestamp=rec["ts"],
-                         qa_flags=";".join(flags), in_poc=in_poc, split=split))
+        rows.append({"filename": p.name, "rel_path": rel, "orig_rel_path": "", "condition": cond,
+                     "subset": subset, "defect": defect, "all_tags": all_tags, "tray": rec["tray"],
+                     "pos": rec["pos"], "area": rec["area"], "res_code": rec["res"],
+                     "scc": rec["scc"], "timestamp": rec["ts"],
+                     "qa_flags": ";".join(flags), "in_poc": in_poc, "split": split})
 
     man = pd.DataFrame(rows)
     if man.empty:
@@ -101,7 +101,7 @@ def main():
     n_train = int(((f.subset == "good") & (f.split == "train")).sum())
     n_val = int(((f.subset == "good") & (f.split == "val")).sum())
     test_counts = f[f.subset == "scrap"].defect.value_counts().to_dict()
-    known = dict(bave=91, ammaccatura=59, graffio=27)
+    known = {"bave": 91, "ammaccatura": 59, "graffio": 27}
     ok = (n_train, n_val) == (473, 213) and all(test_counts.get(d, 0) == n for d, n in known.items())
     print(f"forate: train={n_train} (attesi 473) | val={n_val} (attesi 213) | test={test_counts}")
     if not ok:
