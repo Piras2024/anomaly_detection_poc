@@ -1,21 +1,20 @@
 #!/usr/bin/env python3
-"""Tile geometry and prep helpers for native-resolution PatchCore scoring.
+"""Tile geometry and tensor helpers for native-resolution PatchCore scoring.
 
 Each tile sits inside the backbone's pretraining distribution, defects keep
 native pixel density and per-pass compute is bounded (study §3.3 Lever 3).
 Tiles are filtered by the measured piece bbox (+ pad) since fixed-fixture
-framing leaves empty background tiles. The scoring itself (per-tile maps,
-canvas stitching, top-k image score, latency rule) lives behind the scoring
-seam: `scoring.score_rows`.
+framing leaves empty background tiles. Frames load through the prep-time
+seam (preprocessing.load_frame); the scoring itself (per-tile maps, canvas
+stitching, top-k image score, latency rule) lives behind the scoring seam:
+`scoring.score_rows`.
 
 Import-safe: no module-level side effects.
 """
 import numpy as np
 import pandas as pd
 import torch
-from PIL import Image
 
-from framing import load_aligned
 from patchcore import MEAN, STD
 
 
@@ -27,19 +26,6 @@ def tile_positions(H, W, ts, stride):
     if xs[-1] != W - ts:
         xs.append(W - ts)
     return ys, xs
-
-
-def load_gray(path, crop=None, align_row=None, frame_w=2592, frame_h=1944):
-    """Grayscale array; `align_row` (a manifest row with rot_deg/bbox columns)
-    triggers the canonical-rotation warp before the crop (framing.load_aligned)."""
-    if align_row is not None:
-        img = load_aligned(path, align_row)
-    else:
-        img = Image.open(path).convert("L")
-    if crop is not None:
-        x, y, w = crop
-        img = img.crop((int(x), int(y), min(frame_w, int(x) + int(w)), min(frame_h, int(y) + int(w))))
-    return np.asarray(img)
 
 
 def make_tile_tensor(tile, mean=None, std=None):

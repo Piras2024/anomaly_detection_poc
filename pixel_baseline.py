@@ -37,7 +37,7 @@ import numpy as np
 from scipy import ndimage
 
 from framing import crop_of, hole_centroids
-from tiling import load_gray
+from preprocessing import load_frame
 
 
 def _satellite_holes(img, cx, cy, radius, hole_gray_max, downscale):
@@ -164,15 +164,15 @@ def median_template(rows, root, rotation=False, n_median=32, seed=42):
     "train") with the frame-clipped rows excluded — the no-exclusion variant
     is the retired buggy one. One template per rotation state, built
     independently: rotation=False decodes each sampled row's crop as stored;
-    rotation=True loads it through the aligned loader (framing.load_aligned,
-    the prep-time canonical warp), so a rotated comparison scores against a
-    rotated reference. Each row's crop rect (crop_of) is applied; a row
-    without one contributes its full frame."""
+    rotation=True loads it through the prep seam (load_frame -> the framing
+    aligned loader, the prep-time canonical warp), so a rotated comparison
+    scores against a rotated reference. Each row's registered rect is applied
+    by the seam; a row without one (the NaN sentinel) contributes its full
+    frame."""
     train_good = rows[(rows.subset == "good") & (rows.split == "train")
                       & ~rows.frame_clipped]
     sample = train_good.sample(n_median, random_state=seed)
-    crops = [load_gray(Path(root) / row.rel_path, crop_of(row),
-                       align_row=row if rotation else None)
+    crops = [load_frame(Path(root) / row.rel_path, row, rotation=rotation)
              for _, row in sample.iterrows()]
     return np.median(np.stack(crops), axis=0)
 
