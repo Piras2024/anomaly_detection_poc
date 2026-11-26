@@ -2,10 +2,10 @@
 """Experiment runner for the PatchCore POC (POC §5 experiment matrix).
 
 One `run()` call executes a single (condition, config) experiment end to end:
-split rows -> memory bank (cached) -> score val/test/gray buckets -> per-run
-artifacts. Study constants live in `PocConfig`; experiment parameters come in
-fully specified via the design (no presets, no defaults: an empty design runs
-nothing); nothing is read from notebook globals.
+split rows -> memory bank (cached) -> score val/test/gray buckets through the
+scoring seam -> per-run artifacts. Study constants live in `PocConfig`;
+experiment parameters come in fully specified via the design (no presets, no
+defaults: an empty design runs nothing); nothing is read from notebook globals.
 
 Artifacts (per run dir poc_output/runs/{stamp}_{condition}_{config}/):
   config.json   resolved config: design entry + PocConfig + bank recipe
@@ -21,9 +21,9 @@ knobs, splits or framing changes produce a new key automatically, so stale
 banks can't be reused. `load_bank` validates the expected bank recipe:
 completeness of the saved meta first, then a field-by-field comparison.
 
-Latency rule (unified for tiling and global configs): model forward + k-NN
-scoring + map aggregation only; PNG decode/rotation warp/crop/resize/tensor
-prep excluded; the first scored image (or batch) is warmup (NaN latency).
+Latency + warmup rule: owned by the scoring module — see `scoring`
+(`score_rows`): model forward + k-NN scoring + map aggregation only, prep
+excluded; the first scored image of every bucket is warmup (NaN latency).
 
 Import-safe: no module-level side effects beyond the torch device query.
 """
@@ -37,8 +37,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
-import torch.nn.functional as F
-from scipy import ndimage
 from torch.utils.data import DataLoader
 from tqdm.auto import tqdm
 
@@ -58,7 +56,7 @@ from patchcore import (
     save_bank,
     set_seed,  # noqa: F401 -- re-exported: the notebook calls runner.set_seed
 )
-from scoring import _score_image_tiled as score_image_tiled
+from scoring import score_rows
 from tiling import (
     load_gray,
     make_tile_tensor,
@@ -291,18 +289,7 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
             save_bank(bank, bp)
 
         for bucket, rows in [("val", val_rows), ("test", test_rows), ("gray", gray_rows)]:
-            out = []
-            for k_img, (_, row) in enumerate(tqdm(list(rows.iterrows()), desc=f"scoring {bucket}", leave=False)):
-                crop = crop_of(row) if cfg["crop"] else None
-                score, canvas, lat_ms = score_image_tiled(
-                    extractor, bank, root / row.rel_path, cfg, crop=crop,
-                    row=row if crop else None, tile_topk=poc.tile_topk,
-                    pad_px=poc.tile_pad_px, score_sigma=poc.score_sigma,
-                    rotation=bool(cfg["rotation"]))
-                out.append({"row": row, "score": score,
-                            "latency_ms": np.nan if k_img == 0 else lat_ms,
-                            "cmap": canvas[::4, ::4]})
-            recs[bucket] = out
+            recs[bucket] = score_rows(rows, root, extractor, bank, cfg, poc)
     else:
         S = cfg["input_size"]
         for df_ in (train_rows, val_rows, test_rows, gray_rows):
@@ -326,22 +313,7 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
             save_bank(bank, bp)
 
         for bucket, rows in [("val", val_rows), ("test", test_rows), ("gray", gray_rows)]:
-            out = []
-            for seen, (x, idx) in enumerate(tqdm(loader(rows), desc=f"scoring {bucket}", leave=False)):
-                t0 = time.perf_counter()
-                f = extractor(x.to(DEVICE))
-                for j in range(f.shape[0]):
-                    m = bank.score_image(f[j])
-                    amap = F.interpolate(torch.from_numpy(m)[None, None], size=(S, S),
-                                         mode="bilinear", align_corners=False)[0, 0].numpy()
-                    amap = ndimage.gaussian_filter(amap, poc.score_sigma)
-                    r = rows.iloc[int(idx[j])]
-                    out.append({"row": r, "score": float(amap.max()), "cmap": amap, "latency_ms": np.nan})
-                per = (time.perf_counter() - t0) / x.shape[0] * 1000.0
-                if seen >= 1:
-                    for rec in out[-x.shape[0]:]:
-                        rec["latency_ms"] = per
-            recs[bucket] = out
+            recs[bucket] = score_rows(rows, root, extractor, bank, cfg, poc)
 
     out_rows = []
     for bucket, bucket_recs in recs.items():
@@ -359,8 +331,12 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
         if len(test_recs) > keep_maps:
             rng = random.Random(42)
             test_recs = [test_recs[i] for i in sorted(rng.sample(range(len(test_recs)), keep_maps))]
+        # The seam returns maps at native/working resolution; tiled runs store
+        # the canvas downsampled by 4, global runs the full working-resolution map.
         np.savez_compressed(run_dir / "maps.npz",
-                            **{f"map_{i:03d}": r["cmap"].astype(np.float16) for i, r in enumerate(test_recs)})
+                            **{f"map_{i:03d}":
+                               (r["cmap"][::4, ::4] if tiling else r["cmap"]).astype(np.float16)
+                               for i, r in enumerate(test_recs)})
         with open(run_dir / "maps_index.json", "w") as f:
             json.dump([r["row"].rel_path for r in test_recs], f)
 
