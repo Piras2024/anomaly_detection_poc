@@ -20,10 +20,10 @@ Then projects the replace-phase time per epoch at input_size 1024 / 1696
 (forward passes NOT included) for a few replacement fractions. Read the real
 fraction off a fitted bank's meta: replacements / patches_seen.
 
-Before timing, it checks the chunked prototype against
-patchcore.sequential_coreset on a small clustered stream: same bank? same
-replacement count? A mismatch means GEMM vs per-row rounding flipped a
-near-tie comparison on this device. Diagnostic tool, not part of the study
+Before timing, it checks patchcore.sequential_coreset (chunked since ticket
+06) against the per-patch reference builder on a small clustered stream:
+same bank? same replacement count? A mismatch means GEMM vs per-row rounding
+flipped a near-tie comparison on this device. Diagnostic tool, not part of the study
 pipeline.
 """
 import argparse
@@ -120,9 +120,10 @@ def chunked_pass(bank, a2, dist, stream, chunk=4096):
     return n_rep
 
 
-def chunked_builder(stream, size, epochs, chunk):
-    """Full builder (fill + replace + epochs) on the chunked pass, mirroring
-    sequential_coreset's control flow, for the decision check."""
+def per_patch_builder(stream, size, epochs):
+    """The pre-ticket-06 builder (fill + one-patch-at-a-time replace +
+    epochs): the reference the decision check holds the current, chunked
+    patchcore.sequential_coreset to."""
     bank = stream[:size].clone()
     if stream.shape[0] <= size:
         return bank, 0, 1
@@ -131,7 +132,7 @@ def chunked_builder(stream, size, epochs, chunk):
     for e in range(epochs):
         run += 1
         src = stream[size:] if e == 0 else stream
-        n = chunked_pass(bank, a2, dist, src, chunk)
+        n = per_patch_pass(bank, a2, dist, src)
         total += n
         if n == 0:
             break
@@ -145,13 +146,14 @@ def verify(device, size, dim, n, epochs, chunk):
     x = centers[torch.randint(0, 64, (n,), generator=g)] + 0.5 * torch.randn(n, dim, generator=g)
     x = x.to(device)
     recipe = {"coreset_size": size, "coreset_epochs": epochs}
-    ref_bank, meta = sequential_coreset(list(x.split(4096)), recipe, device)
-    got_bank, reps, run = chunked_builder(x, size, epochs, chunk)
+    ref_bank, ref_reps, ref_run = per_patch_builder(x, size, epochs)
+    got_bank, meta = sequential_coreset(list(x.split(4096)), recipe, device, chunk=chunk)
     same = torch.equal(ref_bank, got_bank)
     print(f"verify (size={size}, D={dim}, {n} patches, {device.type}): "
-          f"reference {meta['replacements']} replacements / {meta['epochs_run']} epochs | "
-          f"chunked {reps} / {run} | identical bank: {same}")
-    if meta["replacements"] == 0:
+          f"per-patch reference {ref_reps} replacements / {ref_run} epochs | "
+          f"patchcore.sequential_coreset {meta['replacements']} / {meta['epochs_run']} | "
+          f"identical bank: {same}")
+    if ref_reps == 0:
         print("  warning: the stream made no replacements, the check is weak")
     if not same:
         diff = (ref_bank != got_bank).any(dim=1).sum().item()

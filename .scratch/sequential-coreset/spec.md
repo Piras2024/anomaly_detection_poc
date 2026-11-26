@@ -143,6 +143,17 @@ the default.
   paper). Edge: fewer total patches than `coreset_size` — the coreset is all patches
   and the replace phase never runs.
 
+- **Amendment (ticket 06): chunked replace phase.** The replace phase evaluates
+  incoming patches in chunks: NN distances for a chunk come from one GEMM against
+  the bank (the bank only changes on a replacement), the next replacing patch is
+  found with one host sync, and after a replacement only the replaced column is
+  recomputed for the rest of the chunk. The rule, the decision order and the strict
+  fp32 comparison are unchanged; only how the NN distances are computed changes, so
+  fp32 rounding could in principle flip a near-tie. That was accepted after identical
+  banks were measured on the RTX 3080 Ti (bench_sequential_coreset.py). Random
+  projection stays out of scope: after chunking it saves seconds per epoch and
+  would make the decisions approximate.
+
 - **Capacity bound accepted.** The distance matrix is |M|² fp32: 67 MB at 4096, 268 MB
   at 8192 — this is why the coreset size is an absolute number and the sweep caps at
   8192. No fp16, lazy recomputation or approximate-NN structure.
