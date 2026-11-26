@@ -214,10 +214,16 @@ def sequential_coreset(batches, recipe, device=None):
     device = device or DEVICE
     size = max(1, int(recipe["coreset_size"]))
     bank, filled, seen, replacements, epochs = None, 0, 0, 0, 0
-    for _ in range(max(1, int(recipe["coreset_epochs"]))):
+    n_epochs = max(1, int(recipe["coreset_epochs"]))
+    total = sum(len(b) for b in batches) if hasattr(batches, "__len__") else None
+    for _ in range(n_epochs):
         epochs += 1
         replaced = 0
+        bar = tqdm(total=total, desc=f"seq coreset {epochs}/{n_epochs}", unit="patch",
+                   unit_scale=True, leave=False)
         for batch in batches:
+            bar.update(len(batch))
+            bar.set_postfix(filled=min(filled, size), replaced=replaced, refresh=False)
             for p in batch.to(device=device, dtype=torch.float32):
                 seen += 1
                 if filled < size:
@@ -229,15 +235,21 @@ def sequential_coreset(batches, recipe, device=None):
                         dist = torch.cdist(bank, bank)
                         dist.fill_diagonal_(float("inf"))
                         a2 = _row_sq_norms(bank)
+                        pair = None
                     continue
-                i, j = divmod(int(dist.argmin()), size)
-                if float(chunked_cdist_min(p.view(1, -1), bank)) > float(dist[i, j]):
+                if pair is None:  # dist only changes on a replacement: rescan only then
+                    flat = int(dist.argmin())
+                    pair = (flat // size, float(dist.view(-1)[flat]))
+                i, d_min = pair
+                if float(chunked_cdist_min(p.view(1, -1), bank)) > d_min:
                     bank[i] = p
                     a2[i] = (p * p).sum()
                     dist[i] = _sq_dist_to_point(bank, a2, p).clamp_min_(0).sqrt_()
                     dist[:, i] = dist[i]
                     dist[i, i] = float("inf")
+                    pair = None
                     replaced += 1
+        bar.close()
         replacements += replaced
         if filled < size or replaced == 0:
             break
