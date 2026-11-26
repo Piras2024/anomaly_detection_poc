@@ -25,7 +25,8 @@ git switch pr/01-regional-1696
 git status                         # if patchcore_regionale.ipynb is modified (outputs only):
 git restore patchcore_regionale.ipynb   # (copy it outside the repo first if you want the outputs)
 git pull
-git log --oneline -1               # expect: 59fc1d9 feat: regional notebook checks the acquisition confound ...
+git log --oneline -3               # expect "docs: status and next steps for 2026-11-27" at the top,
+                                   # with "feat: regional notebook checks the acquisition confound ..." just below
 ```
 
 Restart the kernel, then run `patchcore_regionale.ipynb` top to bottom.
