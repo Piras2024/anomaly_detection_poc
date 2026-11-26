@@ -7,6 +7,7 @@ the sequential builder stream, and the bank meta exposes which one ran. No
 GPU, no dataset tree; nothing is inspected beyond the public meta/recipe
 exposure."""
 import tempfile
+import weakref
 from pathlib import Path
 
 import numpy as np
@@ -187,3 +188,28 @@ def test_reextracting_fit_matches_builder_over_materialized_stream():
     bank = MemoryBank(device=CPU).fit(CountingExtractor(), varied_loader(), recipe=recipe)
     assert torch.equal(bank.bank, want_bank)
     assert bank.meta == want_meta
+
+
+class LeakCheckingExtractor(CountingExtractor):
+    """Fails the fit if any feature map it returned earlier is still alive
+    when the next forward starts: on the GPU, a held previous batch stacks
+    on top of the next forward's peak (the 1696 OOM)."""
+
+    def __init__(self):
+        super().__init__()
+        self.returned = []
+
+    def __call__(self, x):
+        alive = sum(r() is not None for r in self.returned)
+        assert alive == 0, f"{alive} earlier feature map(s) still referenced at forward {self.calls + 1}"
+        f = super().__call__(x)
+        self.returned.append(weakref.ref(f))
+        return f
+
+
+def test_sequential_fit_releases_each_feature_map_before_the_next_forward():
+    loader = varied_loader()
+    extractor = LeakCheckingExtractor()
+    bank = MemoryBank(device=CPU).fit(extractor, loader,
+                                      recipe=sequential_recipe(coreset_size=16, coreset_epochs=3))
+    assert extractor.calls == bank.meta["epochs_run"] * len(loader)

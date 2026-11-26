@@ -88,3 +88,20 @@ the streaming fit produces the same bank and meta as the builder over the same
 batches held in memory. Full suite 48 passed (pytest and mini_pytest), run
 locally on CPU torch. Not yet checked on GPU: peak host RAM and fit time at
 input_size 1024/1696.
+
+## Comments
+
+**Follow-up fix (branch sc/05-fix-vram-double-buffer):** the first c4g1696
+fit hit CUDA OOM on the RTX 3080 Ti (12 GB). Once features stopped going
+through `.cpu()`, batch k stayed on the GPU during forward k+1: the
+generator held the extractor output (~2.2 GB at 1696) across its `yield`,
+and the builder's loop variable held the reshaped copy (~2.2 GB) until the
+next batch arrived. On top of the forward's own peak (~4.8 GB) that is the
+9.2 GB in the traceback. Fixed by dropping both references before the next
+forward. The extractor call also runs under an explicit `no_grad`, and
+`PatchFeatureExtractor.forward` frees its per-layer maps before
+allocating the pooled output (output bit-identical). Expected fit peak at
+1696 ≈ 5 GB + coreset structures. Two new CPU tests use weakrefs to assert
+that no earlier feature map (fit level) and no earlier batch (builder level)
+is alive when the next one is produced; both failed before the fix. Suite 53
+passed.

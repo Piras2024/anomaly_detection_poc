@@ -134,7 +134,9 @@ class PatchFeatureExtractor(nn.Module):
         size = feats[0].shape[-2:]
         feats = [f if f.shape[-2:] == size else F.interpolate(f, size=size, mode="bilinear", align_corners=False)
                  for f in feats]
-        return F.avg_pool2d(torch.cat(feats, 1), 3, stride=1, padding=1)
+        cat = torch.cat(feats, 1)
+        del feats, h  # free the per-layer maps before the pooled copy (~2 GB each at 1696)
+        return F.avg_pool2d(cat, 3, stride=1, padding=1)
 
 
 def chunked_cdist_min(a, b, chunk=4096):
@@ -315,6 +317,7 @@ def sequential_coreset(batches, recipe, device=None, chunk=SEQ_CHUNK):
                 seen += c.shape[0]
                 bar.update(c.shape[0])
                 bar.set_postfix(filled=min(filled, size), replaced=replaced, refresh=False)
+            batch = c = None  # release before the stream produces the next batch
         bar.close()
         total = total or bar.n
         replacements += replaced
@@ -407,7 +410,10 @@ class _FeatureStream:
     (B*h*w, D) batches one at a time, so host memory stays O(batch) instead of
     O(all patches). Deliberately no __len__ (the builder would iterate to sum
     it); `patches_per_epoch` becomes known after the first batch, for the
-    progress bar only."""
+    progress bar only. Nothing from batch k survives into forward k+1: the
+    extractor output is dropped before the yield and the yielded batch right
+    after it, so on the GPU the previous batch never stacks on the next
+    forward's peak (at input_size 1696 one batch is ~2.2 GB)."""
 
     def __init__(self, extractor, loader, device):
         self.extractor, self.loader, self.device = extractor, loader, device
@@ -415,11 +421,15 @@ class _FeatureStream:
 
     def __iter__(self):
         for x, _ in self.loader:
-            f = self.extractor(x.to(self.device))
+            with torch.no_grad():
+                f = self.extractor(x.to(self.device))
             B, D, h, w = f.shape
             if self.patches_per_epoch is None:
                 self.patches_per_epoch = len(self.loader.dataset) * h * w
-            yield f.permute(0, 2, 3, 1).reshape(B * h * w, D)
+            out = f.permute(0, 2, 3, 1).reshape(B * h * w, D)
+            del f
+            yield out
+            del out
 
 
 class MemoryBank:

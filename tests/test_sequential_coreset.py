@@ -7,6 +7,8 @@ expected banks and counters are hand-computed from the paper's replacement rule
 (arXiv 2501.09579 §IV) on 1-D features where distances are |a - b| — never by
 re-running the code's arithmetic. No GPU, no dataset tree, no loader or
 extractor stand-ins: the builder knows none."""
+import weakref
+
 import torch
 
 from patchcore import sequential_coreset
@@ -208,3 +210,29 @@ def test_matches_fp64_oracle_on_random_streams_with_misaligned_chunks():
         assert torch.equal(bank.double(), want_bank), f"seed {seed}"
         assert meta["replacements"] == want_reps and meta["epochs_run"] == want_run
         assert meta["patches_seen"] == 16 + (want_run * 300 - 16)
+
+
+class LeakCheckingStream:
+    """Re-iterable stream that fails if the builder still references the
+    previous batch when it asks for the next one (on the GPU the previous
+    batch would stack on the next forward's peak)."""
+
+    def __init__(self, batches):
+        self.batches = batches
+
+    def __iter__(self):
+        prev = None
+        for b in self.batches:
+            assert prev is None or prev() is None, "builder still holds the previous batch"
+            out = b.clone()
+            prev = weakref.ref(out)
+            yield out
+            del out
+
+
+def test_builder_releases_each_batch_before_pulling_the_next():
+    for size in (2, 64):  # replace phase and fill-only
+        batches = stream(0.0, 1.0, 5.0, 10.0, 9.5, 3.0, rows_per_batch=2)
+        bank, meta = sequential_coreset(LeakCheckingStream(batches), recipe(size=size, epochs=2),
+                                        device=CPU)
+        assert meta["patches_seen"] >= 6
