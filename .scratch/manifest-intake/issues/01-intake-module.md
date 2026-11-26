@@ -35,7 +35,7 @@ image, and the assert holds; with no rects passed, rows pass through untouched.
 
 **Blocked by:** None (can start immediately).
 
-**Status:** claimed
+**Status:** resolved
 
 - [x] `intake.py` with `load_manifest(root)`: sentinel-preserving read, `in_poc` re-parsed
       to real booleans, missing required columns raise at load naming them
