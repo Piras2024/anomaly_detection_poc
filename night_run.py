@@ -3,7 +3,8 @@ ogni run, nessun nuovo run dopo DEADLINE. Log in poc_output/night_<ts>.log,
 riepilogo in poc_output/night_<ts>_summary.csv.
 
 Uso (dalla root del repo, dentro tmux):
-    python night_run.py [forate|non_forate]
+    python night_run.py                  # forate, poi non_forate
+    python night_run.py non_forate       # solo le condizioni indicate, in ordine
 """
 import dataclasses, gc, json, sys, time, traceback
 from datetime import datetime, timedelta
@@ -16,7 +17,10 @@ import framing
 import runner
 from runner import PocConfig
 
-RUN_CONDITION = sys.argv[1] if len(sys.argv) > 1 else "forate"
+# condizioni in coda, nell'ordine: forate prima, poi non_forate
+CONDITIONS = sys.argv[1:] or ["forate", "non_forate"]
+# non_forate non ha fori di riferimento per la rotazione: lì le entry con rotation saltano
+NO_ROTATION = {"non_forate"}
 
 ROOT = runner.find_root()
 OUT = ROOT / "poc_output"
@@ -87,23 +91,29 @@ def log(line):
         f.write(line + "\n")
 
 
-log(f"night {NIGHT} | condition {RUN_CONDITION} | deadline {DEADLINE:%Y-%m-%d %H:%M}")
-for label, poc, design in PLAN:
-    for entry in design:
-        if datetime.now() >= DEADLINE:
-            log(f"{time.strftime('%H:%M:%S')} | {label} | {entry['name']} | SKIPPED (deadline)")
-            continue
-        t0, status = time.time(), "ok"
-        try:
-            runner.run_design([entry], RUN_CONDITION, manifest, crop_rects,
-                              root=ROOT, banks_dir=BANKS_DIR, poc=poc, force_refit=False)
-        except Exception:
-            status = "FAILED\n" + traceback.format_exc()
-        # fuori dall'except: il traceback (e i tensori nei suoi frame) è già rilasciato
-        free_vram()
-        resid = torch.cuda.memory_allocated() / 2**30 if torch.cuda.is_available() else 0
-        log(f"{time.strftime('%H:%M:%S')} | {label} | {entry['name']} | "
-            f"{time.time()-t0:.0f}s | vram residua {resid:.2f} GB | {status}")
+log(f"night {NIGHT} | conditions {CONDITIONS} | deadline {DEADLINE:%Y-%m-%d %H:%M}")
+for cond in CONDITIONS:
+    log(f"{time.strftime('%H:%M:%S')} | ===== {cond} =====")
+    for label, poc, design in PLAN:
+        for entry in design:
+            head = f"{time.strftime('%H:%M:%S')} | {cond} | {label} | {entry['name']}"
+            if datetime.now() >= DEADLINE:
+                log(f"{head} | SKIPPED (deadline)")
+                continue
+            if entry.get("rotation") and cond in NO_ROTATION:
+                log(f"{head} | SKIPPED (no rotation reference)")
+                continue
+            t0, status = time.time(), "ok"
+            try:
+                runner.run_design([entry], cond, manifest, crop_rects,
+                                  root=ROOT, banks_dir=BANKS_DIR, poc=poc, force_refit=False)
+            except Exception:
+                status = "FAILED\n" + traceback.format_exc()
+            # fuori dall'except: il traceback (e i tensori nei suoi frame) è già rilasciato
+            free_vram()
+            resid = torch.cuda.memory_allocated() / 2**30 if torch.cuda.is_available() else 0
+            log(f"{time.strftime('%H:%M:%S')} | {cond} | {label} | {entry['name']} | "
+                f"{time.time()-t0:.0f}s | vram residua {resid:.2f} GB | {status}")
 
 # riepilogo a fine notte
 df = evaluation.summary_table(RUNS_DIR)
