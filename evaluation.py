@@ -20,6 +20,24 @@ import pandas as pd
 from sklearn.metrics import roc_auc_score
 
 
+def threshold(val_scores, fpr_target, rule="quantile"):
+    """Operating threshold on validation-good scores: the (1 - fpr_target)
+    quantile (default) or the k-th highest score with k = floor(fpr_target * n).
+    Returns the unrounded value; rounding stays at the metric-dict edges."""
+    val = np.asarray(val_scores)
+    if val.size == 0:
+        raise ValueError("empty validation-good scores: threshold would be a silent NaN")
+    if rule == "quantile":
+        return float(np.quantile(val, 1 - fpr_target))
+    if rule == "rank":
+        k = int(np.floor(fpr_target * val.size))
+        if k < 1:
+            raise ValueError(f"rank rule with k < 1 (k = floor({fpr_target} * {val.size}) = {k}) "
+                             "rejects nothing; raise fpr_target")
+        return float(np.sort(val)[val.size - k])
+    raise ValueError(f"unknown rule {rule!r}; use 'quantile' or 'rank'")
+
+
 def evaluate_run(res, fpr_target=0.02):
     """Metrics dict for one run's scores DataFrame (as written by runner.run)."""
     val = res[(res.bucket == "val") & (res.subset == "good")].score
