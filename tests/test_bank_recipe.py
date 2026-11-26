@@ -55,20 +55,35 @@ def global_recipe(**over):
 def test_recipe_builder_explicit_values_round_trip():
     r = bank_recipe(backbone="resnet50", layers=("layer2",), tiling=True, rotation=False,
                     tile_size=256, tile_stride=128, tile_pad_px=100, crop_mode="fixed",
-                    crop_margin_px=220, crop_side=900, pipeline_version=7,
-                    coreset_ratio=0.25, pool_seed=9, pool_max_gpu=1, pool_max_cpu=2,
-                    vram_fraction=0.6)
+                    crop_margin_px=220, crop_side=900, pipeline_version=7, coreset_size=8192,
+                    coreset_epochs=2, coreset_ratio=0.25, pool_seed=9, pool_max_gpu=1,
+                    pool_max_cpu=2, vram_fraction=0.6)
     assert r == {"backbone": "resnet50", "layers": ["layer2"], "tiling": True,
                  "rotation": False, "input_size": None, "tile_size": 256, "tile_stride": 128,
                  "crop_mode": "fixed", "crop_margin_px": 220, "crop_side": 900,
-                 "tile_pad_px": 100, "pipeline_version": 7, "coreset_ratio": 0.25,
+                 "tile_pad_px": 100, "pipeline_version": 7, "coreset_mode": "fps",
+                 "coreset_size": None, "coreset_epochs": None, "coreset_ratio": 0.25,
                  "pool_seed": 9, "pool_max_gpu": 1, "pool_max_cpu": 2, "vram_fraction": 0.6}
 
 
 def test_recipe_builder_exports_key_set():
     assert isinstance(RECIPE_KEYS, frozenset)
-    assert len(RECIPE_KEYS) == 17
-    assert set(bank_recipe(backbone="b", layers=[], tiling=False, rotation=False)) == RECIPE_KEYS
+    assert len(RECIPE_KEYS) == 20
+    fps = bank_recipe(backbone="b", layers=[], tiling=False, rotation=False)
+    seq = bank_recipe(backbone="b", layers=[], tiling=False, rotation=False,
+                      coreset_mode="sequential")
+    assert set(fps) == set(seq) == RECIPE_KEYS
+
+
+def test_recipe_builder_sequential_nulls_pool_keys_and_stores_size_epochs():
+    r = bank_recipe(backbone="b", layers=[], tiling=False, rotation=False,
+                    coreset_mode="sequential", coreset_size=2048, coreset_epochs=3,
+                    coreset_ratio=0.3, pool_seed=9, pool_max_gpu=1, pool_max_cpu=2,
+                    vram_fraction=0.6)
+    assert r["coreset_mode"] == "sequential"
+    assert r["coreset_size"] == 2048 and r["coreset_epochs"] == 3
+    for key in ("coreset_ratio", "pool_seed", "pool_max_gpu", "pool_max_cpu", "vram_fraction"):
+        assert r[key] is None, f"{key} should be null on a sequential recipe"
 
 
 def test_recipe_builder_defaults_pipeline_version_from_framing():
@@ -81,28 +96,32 @@ def test_load_bank_rejects_incomplete_saved_meta():
     bank = MemoryBank(device=CPU).fit(FakeExtractor(), feature_loader(), recipe=global_recipe())
     bank.meta = {k: v for k, v in bank.meta.items()
                  if k not in {"rotation", "crop_mode", "crop_side", "tile_pad_px",
-                              "pipeline_version", "coreset_ratio"}}
+                              "pipeline_version", "coreset_mode", "coreset_size",
+                              "coreset_epochs", "coreset_ratio"}}
     with tempfile.TemporaryDirectory() as d:
         p = Path(d) / "partial_bank.pt"
         save_bank(bank, p)
         with raises(ValueError, match="rotation") as e:
             load_bank(p, device=CPU, expected_recipe=global_recipe())
         msg = str(e.value)
-    for key in ("crop_mode", "crop_side", "tile_pad_px", "pipeline_version", "coreset_ratio"):
+    for key in ("crop_mode", "crop_side", "tile_pad_px", "pipeline_version", "coreset_mode",
+                "coreset_size", "coreset_epochs", "coreset_ratio"):
         assert key in msg
 
 
 def test_load_bank_lists_every_mismatched_field():
     recipe = global_recipe()
     bank = MemoryBank(device=CPU).fit(FakeExtractor(), feature_loader(), recipe=recipe)
-    other = global_recipe(coreset_ratio=0.25, input_size=96, rotation=True, layers=["layer1"])
+    other = global_recipe(coreset_mode="sequential", coreset_size=2048, coreset_epochs=3,
+                          coreset_ratio=0.25, input_size=96, rotation=True, layers=["layer1"])
     with tempfile.TemporaryDirectory() as d:
         p = Path(d) / "bank.pt"
         save_bank(bank, p)
-        with raises(ValueError, match="coreset_ratio") as e:
+        with raises(ValueError, match="coreset_mode") as e:
             load_bank(p, device=CPU, expected_recipe=other)
         msg = str(e.value)
-    for key in ("input_size", "rotation", "layers"):
+    for key in ("input_size", "rotation", "layers", "coreset_mode", "coreset_size",
+                "coreset_epochs"):
         assert key in msg
     assert "got" in msg and "expected" in msg
     assert "refit" in msg
@@ -117,6 +136,8 @@ def test_load_bank_accepts_equal_recipe_and_exposes_it():
         loaded = load_bank(p, device=CPU, expected_recipe=recipe)
     assert loaded.meta["coreset_ratio"] == recipe["coreset_ratio"]
     assert loaded.meta["pool_seed"] == recipe["pool_seed"]
+    assert loaded.meta["coreset_mode"] == recipe["coreset_mode"]
+    assert loaded.meta["coreset_size"] is None and loaded.meta["coreset_epochs"] is None
     assert loaded.meta["crop_side"] is None
     assert loaded.meta["pipeline_version"] == recipe["pipeline_version"]
     assert loaded.meta["pool_patches"] > 0 and loaded.meta["bank_patches"] > 0
