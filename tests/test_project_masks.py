@@ -11,10 +11,10 @@ reaches the grid by nearest sampling of the native mask — never [::k] slicing.
 Every assertion is independent oracle arithmetic about the piece geometry.
 No GPU, no dataset, no real images."""
 import numpy as np
-import pandas as pd
 from scipy import ndimage
 
 from pixel_baseline import project_masks, region_masks
+from pixel_testkit import piece_fixtures
 
 SIZE = 1696                              # native crop side: the 1696->448 case
 INPUT = 448
@@ -26,25 +26,7 @@ CY = BBOX[1] + BBOX[2] / 2 - CROP[1]     # 784.0 — 64 px off the crop center
 R = BBOX[2] / 2                          # 640.0
 SIGMA = 4.0                              # the map's gaussian sigma (score_sigma)
 
-
-def manifest_row(bbox=BBOX):
-    x, y, d = bbox
-    return pd.Series({"bbox_x": x, "bbox_y": y, "bbox_d": d,
-                      "crop_x": CROP[0], "crop_y": CROP[1], "crop_w": CROP[2]})
-
-
-def piece_image(holes=(), bars=()):
-    """Synthetic crop: gray 180 background, bright (220) disc of radius R at
-    (CX, CY), plus dark (40) features — holes as (radius, x, y) discs, bars as
-    (x0, x1, y0, y1) boxes, all in crop coordinates."""
-    yy, xx = np.mgrid[0:SIZE, 0:SIZE]
-    img = np.full((SIZE, SIZE), 180, np.uint8)
-    img[np.hypot(xx - CX, yy - CY) <= R] = 220
-    for hr, hx, hy in holes:
-        img[np.hypot(xx - hx, yy - hy) <= hr] = 40
-    for x0, x1, y0, y1 in bars:
-        img[y0:y1, x0:x1] = 40
-    return img
+manifest_row, piece_image = piece_fixtures(SIZE, CROP, BBOX)
 
 
 def cardinal_points(offset_x, offset_y=0.0):

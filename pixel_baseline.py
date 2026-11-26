@@ -5,8 +5,10 @@ One module owns the pixel-level baseline's region geometry so the notebook
 generations stop drifting. The public surface: `region_masks` (per-image
 native-resolution masks), `median_template` (the canonical median template of
 the training-good), `med_diff_score` (absolute difference from the median
-template, smoothed, aggregated under a mask) and `project_masks` (projection
-of those masks onto the model's map grid). Only notebooks and tests import it.
+template, smoothed, aggregated under a mask), `region_variant_mask` (the
+composed scoring mask for the study's variants: faccia, anello, or bordi =
+anello | bordino) and `project_masks` (projection of those masks onto the
+model's map grid). Only notebooks and tests import it.
 
 The canonical rules encoded here (retiring the drifted in-notebook variants):
 the median template is the per-pixel median of a seeded sample of 32
@@ -68,18 +70,42 @@ def _satellite_holes(img, cx, cy, radius, hole_gray_max, downscale):
     return holes
 
 
+def _piece_center(row, w, h, fallback_radius):
+    """The piece center (cx, cy) and radius r in crop coordinates: the
+    manifest row's bbox columns are full-frame coordinates, so the crop
+    origin (crop_of) translates the center into crop coordinates; a row
+    without a measured bbox (NaN bbox_d) builds the geometry on the fixed
+    crop rect with `fallback_radius`."""
+    rect = crop_of(row)
+    off_x, off_y = (rect[0], rect[1]) if rect else (0, 0)
+    d = float(row.bbox_d)
+    if np.isfinite(d):
+        cx = float(row.bbox_x) + d / 2 - off_x
+        cy = float(row.bbox_y) + d / 2 - off_y
+        return cx, cy, d / 2
+    return w / 2, h / 2, fallback_radius
+
+
+def _disk_union(shape, disks):
+    """Union of disks over an (h, w) grid as one boolean mask: True where
+    hypot(x - cx, y - cy) <= r for any (cx, cy, r) disk of `disks`."""
+    mask = np.zeros(shape, bool)
+    if not disks:
+        return mask
+    yy, xx = np.mgrid[0:shape[0], 0:shape[1]]
+    for cx, cy, r in disks:
+        mask |= np.hypot(xx - cx, yy - cy) <= r
+    return mask
+
+
 def _satellite_disks(img, cx, cy, radius, hole_gray_max, sat_margin_px, downscale):
     """Exclusion disks (boolean mask) for the detected bolt holes: one disk
     per hole from `_satellite_holes`, its radius the hole's equivalent-area
     radius plus the margin."""
-    mask = np.zeros(img.shape, bool)
-    holes = _satellite_holes(img, cx, cy, radius, hole_gray_max, downscale)
-    if not holes:
-        return mask
-    yy, xx = np.mgrid[0:img.shape[0], 0:img.shape[1]]
-    for fx, fy, r_hole in holes:
-        mask |= np.hypot(xx - fx, yy - fy) <= r_hole + sat_margin_px
-    return mask
+    return _disk_union(img.shape, [(fx, fy, r_hole + sat_margin_px)
+                                   for fx, fy, r_hole
+                                   in _satellite_holes(img, cx, cy, radius,
+                                                       hole_gray_max, downscale)])
 
 
 def _bordino(img, hole_gray_max, hole_dilation):
@@ -121,15 +147,7 @@ def region_masks(row, img, r_in=0.85, r_out=1.06, hole_gray_max=80,
     730. `downscale` is the hole-detection downsampling of the framing
     module."""
     h, w = img.shape
-    rect = crop_of(row)
-    off_x, off_y = (rect[0], rect[1]) if rect else (0, 0)
-    d = float(row.bbox_d)
-    if np.isfinite(d):
-        cx = float(row.bbox_x) + d / 2 - off_x
-        cy = float(row.bbox_y) + d / 2 - off_y
-        r = d / 2
-    else:
-        cx, cy, r = w / 2, h / 2, fallback_radius
+    cx, cy, r = _piece_center(row, w, h, fallback_radius)
     yy, xx = np.mgrid[0:h, 0:w]
     rr = np.hypot(xx - cx, yy - cy)
     satellite = _satellite_disks(img, cx, cy, r, hole_gray_max, sat_margin_px, downscale)
@@ -162,11 +180,28 @@ def median_template(rows, root, rotation=False, n_median=32, seed=42):
 def med_diff_score(img, med, mask, sigma):
     """Score of one image against the median template: the max under `mask`
     of the gaussian-smoothed (sigma px) absolute difference. The region
-    variants come from composing this with `region_masks` — bordi is
-    anello | bordino — and the mask should carry the satellite exclusion
-    (the region masks already do)."""
+    variants come from composing this with `region_masks` through
+    `region_variant_mask` — bordi is anello | bordino — and the mask should
+    carry the satellite exclusion (the region masks already do)."""
     d = ndimage.gaussian_filter(np.abs(img.astype(np.float32) - med), sigma)
     return float(d[mask].max())
+
+
+def region_variant_mask(masks, variant):
+    """The composed scoring mask for the study's variants, from one
+    `region_masks` dict: "faccia" is the inner disc, "anello" the outer ring,
+    "bordi" the ring plus the central-hole bordino (anello | bordino). An
+    unknown variant raises ValueError. The one canonical definition of the
+    variant composition — callers (the notebooks) pass the variant through
+    here instead of hand-composing the masks, so the generations cannot
+    drift apart."""
+    if variant == "faccia":
+        return masks["faccia"]
+    if variant == "anello":
+        return masks["anello"]
+    if variant == "bordi":
+        return masks["anello"] | masks["bordino"]
+    raise ValueError(f"unknown variant {variant!r}: expected 'faccia', 'anello' or 'bordi'")
 
 
 def project_masks(masks, row, img, input_size, sigma, r_in=0.85, r_out=1.06,
@@ -195,22 +230,16 @@ def project_masks(masks, row, img, input_size, sigma, r_in=0.85, r_out=1.06,
     defaults are the canonical constants of `region_masks`."""
     h, w = img.shape
     s = input_size / w
-    rect = crop_of(row)
-    off_x, off_y = (rect[0], rect[1]) if rect else (0, 0)
-    d = float(row.bbox_d)
-    if np.isfinite(d):
-        cx = float(row.bbox_x) + d / 2 - off_x
-        cy = float(row.bbox_y) + d / 2 - off_y
-        r = d / 2
-    else:
-        cx, cy, r = w / 2, h / 2, fallback_radius
+    cx, cy, r = _piece_center(row, w, h, fallback_radius)
     yy, xx = np.mgrid[0:input_size, 0:input_size]
     rr = np.hypot(xx - cx * s, yy - cy * s) / s
     faccia = rr <= r_in * r
     anello = (rr >= r_in * r) & (rr <= r_out * r)
-    satellite = np.zeros((input_size, input_size), bool)
-    for fx, fy, r_hole in _satellite_holes(img, cx, cy, r, hole_gray_max, downscale):
-        satellite |= np.hypot(xx - fx * s, yy - fy * s) <= (r_hole + sat_margin_px) * s + bleed_sigma * sigma
+    satellite = _disk_union(
+        (input_size, input_size),
+        [(fx * s, fy * s, (r_hole + sat_margin_px) * s + bleed_sigma * sigma)
+         for fx, fy, r_hole
+         in _satellite_holes(img, cx, cy, r, hole_gray_max, downscale)])
     ny, nx = (yy / s).astype(int), (xx / s).astype(int)
     bordino = masks["bordino"][ny, nx]
     return {"faccia": faccia & ~satellite, "anello": anello & ~satellite,

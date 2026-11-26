@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 from PIL import Image
 
-from pixel_baseline import med_diff_score, median_template, region_masks
+from pixel_baseline import med_diff_score, median_template, region_masks, region_variant_mask
 
 FRAME = 200
 CROP = (10, 12, 180)                    # crop_x, crop_y, crop_w -> 180x180 crops
@@ -115,10 +115,11 @@ def test_region_variants_score_through_region_masks():
         masks = region_masks(variant_row(), img)
         assert abs(med_diff_score(img, med, masks["faccia"], 2.0) - faccia) < 1e-6
         assert abs(med_diff_score(img, med, masks["anello"], 2.0) - anello) < 1e-6
-        # bordi = anello | bordino: with the bar it sees the bordino plateau
-        # too and jumps to 180; without it bordino falls back to the (dilated)
-        # ring-defect component and bordi stays at anello's 150.
-        bordi_mask = masks["anello"] | masks["bordino"]
+        # bordi = anello | bordino, pinned through region_variant_mask: with
+        # the bar it sees the bordino plateau too and jumps to 180; without
+        # it bordino falls back to the (dilated) ring-defect component and
+        # bordi stays at anello's 150.
+        bordi_mask = region_variant_mask(masks, "bordi")
         assert abs(med_diff_score(img, med, bordi_mask, 2.0) - bordi) < 1e-6
 
 

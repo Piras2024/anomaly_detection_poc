@@ -8,9 +8,9 @@ dark satellite holes and dark bars; every assertion is independent oracle
 arithmetic about the piece geometry (ring bounds, disk coverage, dilation
 reach), never the code's own pipeline. No GPU, no dataset, no real images."""
 import numpy as np
-import pandas as pd
 
 from pixel_baseline import region_masks
+from pixel_testkit import piece_fixtures
 
 SIZE = 800
 CROP = (20, 30, 800)                    # crop_x, crop_y, crop_w
@@ -20,25 +20,7 @@ CY = BBOX[1] + BBOX[2] / 2 - CROP[1]    # 380.0
 R = BBOX[2] / 2                         # 300.0
 R_IN, R_OUT = 0.85, 1.06
 
-
-def manifest_row(bbox=BBOX):
-    x, y, d = bbox
-    return pd.Series({"bbox_x": x, "bbox_y": y, "bbox_d": d,
-                      "crop_x": CROP[0], "crop_y": CROP[1], "crop_w": CROP[2]})
-
-
-def piece_image(holes=(), bars=()):
-    """Synthetic crop: gray 180 background, bright (220) disc of radius R at
-    (CX, CY), plus dark (40) features — holes as (radius, x, y) discs, bars as
-    (x0, x1, y0, y1) boxes, all in crop coordinates."""
-    yy, xx = np.mgrid[0:SIZE, 0:SIZE]
-    img = np.full((SIZE, SIZE), 180, np.uint8)
-    img[np.hypot(xx - CX, yy - CY) <= R] = 220
-    for hr, hx, hy in holes:
-        img[np.hypot(xx - hx, yy - hy) <= hr] = 40
-    for x0, x1, y0, y1 in bars:
-        img[y0:y1, x0:x1] = 40
-    return img
+manifest_row, piece_image = piece_fixtures(SIZE, CROP, BBOX)
 
 
 def test_ring_bounds_honored_about_the_piece_center():
