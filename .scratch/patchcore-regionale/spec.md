@@ -3,6 +3,31 @@
 Data: 2026-11-25 · Provenienza: sessione di grilling (decisioni Q1–Q11 confermate dall'utente, vedi §2)
 Stato: approvata · Implementazione: notebook nuovo, nessuna modifica ai moduli flat esistenti
 
+## Emendamento 2026-11-26 — stadio A sul bank 1696 (sostituisce i punti indicati)
+
+Fatti nuovi dopo l'approvazione: il global a risoluzione nativa batte tutto il resto
+(`c4notiles`: 1696, layer2+3, crop, no rotazione, coreset sequenziale 8192 →
+AUROC 0.876, recall ammaccatura 0.525 / bave 0.066 / graffio 0.370, contro c5r 0.772
+e il tiling nativo c4 0.706). La bava resta ferma (0.02–0.07) a 448, 1024 e 1696:
+la risoluzione da sola non basta, quindi l'ipotesi di questa spec (il max delle
+good è dominato dai satelliti) è la leva principale. Lo stadio A si sposta su quel bank.
+
+| punto | prima | ora |
+|---|---|---|
+| Q2 base stadio A | c5r (448, rotazione) | **bank `c4notiles`** (1696, layer2+3, crop, rotazione dal meta del bank), trovato per nome in `poc_output/banks/` e validato sul meta (input_size, layers, rotation, tiling, crop_margin_px, backbone) |
+| §3 knob | `INPUT_SIZE=448`, `ROTATION=True` | `CFG` = design entry del run 1696; `POC` con `crop_margin_px=120`, coreset sequenziale 8192; `TOPK_MAP` scalato per area: 16 px a 448 → `round(16·(1696/448)²)` ≈ 229 px a 1696 |
+| §4 maschere | in-notebook | **`pixel_baseline.region_masks` + `project_masks`** (già implementati e testati, ticket pixel-baseline 01/03); a 1696 la scala è s = 1, il bleed 2·σ resta |
+| §5 scoring | loop copiato dal runner | **`scoring.score_rows`** (stesso seam del runner) → la variante `max` riproduce il run di riferimento ed è il controllo di coerenza: AUROC e soglia devono coincidere con `metrics.json` del run `c4notiles` |
+| §5 diagnostica | — | **posizione dell'argmax** della mappa grezza (satellite / bordino / anello / faccia / fuori) per val-good e per famiglia: verifica diretta dell'ipotesi satelliti |
+| §5 soglia rank | 4° più alto, n=213 | k = floor(0.02·n) sul n reale di val-good (calcolato, non fissato) |
+| §6 stadio B | tiling nativo ristretto col bank c4 | **rinviato**: a 1696 il global copre già la risoluzione nativa e ha battuto il tiling (0.876 vs 0.706) |
+| §7.1 margin | 120 per il bank c5r | 120 per il bank `c4notiles` (stesso vincolo) |
+| §7.2 rotazione | impostarla a mano | presa dal meta del bank, con assert |
+| §8 letture | le bave non possono emergere in A | a 1696 il segnale bava è rappresentato: le bave **possono** emergere in A; confronto con `max` (stessa mappa, una variabile) e con baseline BORDI (AUROC bave 0.953, recall@2% 0.407) |
+
+Il resto della spec (regioni, esclusione satelliti su ogni regione, foro centrale mai
+escluso, niente scritture in `poc_output/`, niente gate automatici) resta valido.
+
 ---
 
 ## 1. Contesto e diagnosi (ciò che la baseline ha dimostrato)
