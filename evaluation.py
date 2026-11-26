@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Evaluation for the PatchCore POC (study §4 go/no-go criteria).
 
-Threshold = (1 - FPR target) quantile of validation-good scores -> empirical
-FPR at or below target. Metrics per run: image AUROC (validation-good as
-negatives, scraps as positives), F1-max, per-defect-family recall at the
-threshold, empirical FPR, latency (median/p95 over warm scoring passes).
+Owns the operating threshold on validation-good scores under both rules —
+quantile (default) or rank = k-th highest score with k = floor(fpr_target ·
+n), see threshold() — and the go/no-go verdicts. Metrics per run: image
+AUROC (validation-good as negatives, scraps as positives), F1-max,
+per-defect-family recall at the threshold, empirical FPR, latency
+(median/p95 over warm scoring passes).
 
 Runs live in poc_output/runs/{timestamp}_{condition}_{config}/ with
 scores.csv + metrics.json; `summary_table` rebuilds the cross-run summary
@@ -38,11 +40,16 @@ def threshold(val_scores, fpr_target, rule="quantile"):
     raise ValueError(f"unknown rule {rule!r}; use 'quantile' or 'rank'")
 
 
+def val_good_scores(res):
+    """Score Series of one run's validation-good images (glossary: validation-good)."""
+    return res[(res.bucket == "val") & (res.subset == "good")].score
+
+
 def evaluate_run(res, fpr_target=0.02, rule="quantile"):
     """Metrics dict for one run's scores DataFrame (as written by runner.run).
     Operating threshold via threshold() — rule 'quantile' (default) or 'rank';
     rounding stays at the metric-dict edges."""
-    val = res[(res.bucket == "val") & (res.subset == "good")].score
+    val = val_good_scores(res)
     scrap = res[res.subset == "scrap"]
     thr = threshold(val, fpr_target, rule)
     fpr = float((val >= thr).mean())
@@ -75,14 +82,15 @@ def go_no_go(metrics, auroc_min=0.95, recall_min=0.90, fpr_max=0.02):
     if not families:
         raise ValueError(f"no recall families in metrics (recall_* keys besides "
                          f"recall_untagged): {sorted(metrics)}")
-    v = {"auroc": {"verdict": "PASS" if metrics["auroc"] >= auroc_min else "FAIL",
-                   "observed": metrics["auroc"]}}
+
+    def verdict(observed, ok):
+        return {"verdict": "PASS" if ok else "FAIL", "observed": observed}
+
+    verdicts = {"auroc": verdict(metrics["auroc"], metrics["auroc"] >= auroc_min)}
     for k in sorted(families):
-        v[k] = {"verdict": "PASS" if metrics[k] >= recall_min else "FAIL",
-                "observed": metrics[k]}
-    v["fpr"] = {"verdict": "PASS" if metrics["fpr"] <= fpr_max else "FAIL",
-                "observed": metrics["fpr"]}
-    return v
+        verdicts[k] = verdict(metrics[k], metrics[k] >= recall_min)
+    verdicts["fpr"] = verdict(metrics["fpr"], metrics["fpr"] <= fpr_max)
+    return verdicts
 
 
 def summary_table(runs_dir):
@@ -126,7 +134,7 @@ def gray_zone_report(res, fpr_target=0.02):
     gray = res[res.split == "gray"]
     if len(gray) == 0:
         return None
-    val = res[(res.bucket == "val") & (res.subset == "good")].score
+    val = val_good_scores(res)
     thr = threshold(val, fpr_target)
     flagged = gray[gray.score >= thr]
     return {"total": len(gray), "flagged": len(flagged), "threshold": thr,
