@@ -16,17 +16,17 @@ only the ownership of the arithmetic moved into the evaluation module.
 
 **Blocked by:** 01 (threshold function), 02 (go/no-go function).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] baseline_med_diff.ipynb FPR-sweep cell loops over `threshold()`; sweep table
+- [x] baseline_med_diff.ipynb FPR-sweep cell loops over `threshold()`; sweep table
       unchanged in shape and rounding
-- [ ] run_experiments.ipynb go/no-go cell renders `go_no_go()` per-criterion verdicts per
+- [x] run_experiments.ipynb go/no-go cell renders `go_no_go()` per-criterion verdicts per
       summary row; manual annotations preserved; no inline criterion comparisons remain
-- [ ] No inline threshold quantile arithmetic remains in either notebook's thresholding
+- [x] No inline threshold quantile arithmetic remains in either notebook's thresholding
       cells; rule-documenting markdown points at the shared function
-- [ ] Committed notebook cells have cleared outputs; both notebooks remain valid JSON with
+- [x] Committed notebook cells have cleared outputs; both notebooks remain valid JSON with
       unchanged cell count/structure outside the touched cells
-- [ ] Full suite green via the direct command (see Comments)
+- [x] Full suite green via the direct command (see Comments)
 
 ## Comments
 
@@ -40,3 +40,21 @@ only the ownership of the arithmetic moved into the evaluation module.
 - Runtime: conda env `anomaly-poc`; suite runs via
   `/home/matteopiras/miniconda3/envs/anomaly-poc/bin/python tests/mini_pytest.py tests`
   (`just` crashes in this sandbox — DBus transient-scope; pytest is not pip-installable).
+
+## Answer
+
+Implemented on `tg/04-notebooks-thin-callers` (commit `4525654`), merged to
+`threshold-gonogo` (fast-forward; suite green there: 56 passed, 0 failed).
+
+- `baseline_med_diff.ipynb` cell 9: the sweep loops `evaluation.threshold(val_scores,
+  target)` — identical row shape and display rounding (soglia 1 decimal, fpr 4, recalls 3).
+- `run_experiments.ipynb` cell 27: renders `evaluation.go_no_go(r.to_dict())` per summary
+  row as per-criterion `<criterion>_verdict` / `<criterion>_observed` columns;
+  `heatmap_review` / `latency_budget` stay as annotations; the hand-rolled `recall_cols`
+  scan (vacuous-PASS failure mode) is gone. Cell 12 markdown points at
+  `evaluation.threshold()`. Outputs cleared on touched cells; cell counts unchanged
+  (13 / 28); all untouched cells byte-identical (checked by a throwaway script in
+  /tmp/kilo, red before / green after the edits).
+- Implementer note: passed `r.to_dict()` (not the raw Series) to `go_no_go` — iterating a
+  Series yields values, not keys, so the function needs dict semantics. Its git steps were
+  blocked by the permission rule; the coordinator committed and merged.
