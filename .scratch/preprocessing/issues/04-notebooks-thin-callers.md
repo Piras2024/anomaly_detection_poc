@@ -13,15 +13,15 @@ tables mention the prep module where they enumerate the flat modules.
 
 **Blocked by:** 01 (preprocessing module).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] run_experiments.ipynb: crop helper deleted; baseline cells call `load_frame`;
+- [x] run_experiments.ipynb: crop helper deleted; baseline cells call `load_frame`;
       module table updated; no cell hardcodes frame dimensions or re-derives the crop
-- [ ] baseline_med_diff.ipynb: crop helper (incl. the rotation wrapper) deleted; cells
+- [x] baseline_med_diff.ipynb: crop helper (incl. the rotation wrapper) deleted; cells
       call `load_frame` with the rotation flag explicit
-- [ ] No behavioral drift: the cells' score computations (median, gaussian diff, ring/
+- [x] No behavioral drift: the cells' score computations (median, gaussian diff, ring/
       bordi masks) unchanged — only the frame-loading lines moved to the seam
-- [ ] Both notebooks parse as valid JSON with executed-order cell numbering intact
+- [x] Both notebooks parse as valid JSON with executed-order cell numbering intact
       (sanity check, e.g. `json.load` + `nbformat.validate` if available)
 
 ## Comments
@@ -34,3 +34,7 @@ tables mention the prep module where they enumerate the flat modules.
   switches its loader — do not touch that module here).
 - Runtime: notebooks are edited as JSON/text; no notebook execution is required (the
   dataset tree is absent) — validate structure instead of running cells.
+
+## Comments
+
+- Resolved (implementer, ticket 04): both notebooks call the prep seam — run_experiments.ipynb (module table row for preprocessing.py, `import preprocessing`, load_crop helper deleted, baseline cell calls `preprocessing.load_frame(ROOT_ / row.rel_path, row, rotation=False, crop=True)`) and baseline_med_diff.ipynb (`import preprocessing`, rotation wrapper deleted, mask cell calls `preprocessing.load_frame(ROOT / row.rel_path, row, rotation=rotation, crop=True)`). Leftover scan clean (no load_crop, no hardcoded frame dims, no load_gray); median/mask/score tails and stored outputs byte-identical; notebooks not executed (no dataset tree) — JSON validity verified.
