@@ -2,31 +2,40 @@
 """Pixel-baseline geometry for the Area1 POC: the region masks the study speaks.
 
 One module owns the pixel-level baseline's region geometry so the notebook
-generations stop drifting. The public surface grows to three functions:
-`region_masks` (per-image native-resolution masks — this module today),
-`project_masks` (projection of those masks onto the model's map grid) and
-`med_diff_score` (absolute difference from the median template, smoothed,
-aggregated under a mask). Only notebooks and tests import it.
+generations stop drifting. The public surface: `region_masks` (per-image
+native-resolution masks), `median_template` (the canonical median template of
+the training-good), `med_diff_score` (absolute difference from the median
+template, smoothed, aggregated under a mask) and `project_masks` (projection
+of those masks onto the model's map grid). Only notebooks and tests import it.
 
 The canonical rules encoded here (retiring the drifted in-notebook variants):
-faccia is the inner disc, anello the ring between the inner and outer radius
-fractions of the per-image piece radius; bordino is the dark component
-containing the crop center (fallback: the component nearest the center when
-the center misses), dilated, unclamped by the ring — the dilate-all-components
-variant is retired; satellite exclusion disks cover each detected hole plus a
-margin, applied to every region. Every knob is a named parameter with the
-canonical default, and the fallback radius is the recorded ~730 value as an
-explicit parameter, never derived from the framing cache at runtime.
+the median template is the per-pixel median of a seeded sample of 32
+training-good rows, frame-clipped images excluded (the no-exclusion variant
+is the retired buggy one), with one template per rotation state —
+rotation=False decodes the crops as stored, rotation=True loads them through
+the existing aligned loader per the prep-time rule, so a rotated comparison
+scores against a rotated reference; faccia is the inner disc, anello the ring
+between the inner and outer radius fractions of the per-image piece radius;
+bordino is the dark component containing the crop center (fallback: the
+component nearest the center when the center misses), dilated, unclamped by
+the ring — the dilate-all-components variant is retired; satellite exclusion
+disks cover each detected hole plus a margin, applied to every region. Every
+knob is a named parameter with the canonical default, and the fallback radius
+is the recorded ~730 value as an explicit parameter, never derived from the
+framing cache at runtime.
 
 Masks live on the prep-time-rule frame the caller passes in: the decoded
 (aligned) crop at native resolution. The manifest row's bbox columns are
 full-frame coordinates, so the crop origin translates the piece center into
 crop coordinates. Import-safe: no module-level side effects.
 """
+from pathlib import Path
+
 import numpy as np
 from scipy import ndimage
 
 from framing import crop_of, hole_centroids
+from tiling import load_gray
 
 
 def _satellite_disks(img, cx, cy, radius, hole_gray_max, sat_margin_px, downscale):
@@ -118,3 +127,32 @@ def region_masks(row, img, r_in=0.85, r_out=1.06, hole_gray_max=80,
     anello = (rr >= r_in * r) & (rr <= r_out * r)
     return {"faccia": faccia & ~satellite, "anello": anello & ~satellite,
             "bordino": bordino & ~satellite, "satellite": satellite}
+
+
+def median_template(rows, root, rotation=False, n_median=32, seed=42):
+    """Per-pixel median template of the training-good: `n_median` rows sampled
+    with `seed` (canonical 32 / 42) from (subset == "good") & (split ==
+    "train") with the frame-clipped rows excluded — the no-exclusion variant
+    is the retired buggy one. One template per rotation state, built
+    independently: rotation=False decodes each sampled row's crop as stored;
+    rotation=True loads it through the aligned loader (framing.load_aligned,
+    the prep-time canonical warp), so a rotated comparison scores against a
+    rotated reference. Each row's crop rect (crop_of) is applied; a row
+    without one contributes its full frame."""
+    train_good = rows[(rows.subset == "good") & (rows.split == "train")
+                      & ~rows.frame_clipped]
+    sample = train_good.sample(n_median, random_state=seed)
+    crops = [load_gray(Path(root) / row.rel_path, crop_of(row),
+                       align_row=row if rotation else None)
+             for _, row in sample.iterrows()]
+    return np.median(np.stack(crops), axis=0)
+
+
+def med_diff_score(img, med, mask, sigma):
+    """Score of one image against the median template: the max under `mask`
+    of the gaussian-smoothed (sigma px) absolute difference. The region
+    variants come from composing this with `region_masks` — bordi is
+    anello | bordino — and the mask should carry the satellite exclusion
+    (the region masks already do)."""
+    d = ndimage.gaussian_filter(np.abs(img.astype(np.float32) - med), sigma)
+    return float(d[mask].max())
