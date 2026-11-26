@@ -197,6 +197,58 @@ def greedy_coreset(pool, ratio=0.1):
     return pool[torch.tensor(sel)]
 
 
+def sequential_coreset(batches, recipe, device=None):
+    """Sequential coreset building (arXiv 2501.09579 §IV), the seam both fit
+    paths feed: per-batch patch-feature tensors in, bank + finalized meta out —
+    no loader, extractor, tile or dataset awareness. Fill phase appends patches
+    in stream order until the bank reaches recipe["coreset_size"]; replace phase
+    then swaps the lower-index member of the bank's closest pair whenever a
+    patch is strictly farther (fp32, no epsilon) than that pair — bank content
+    is a pure function of the stream and the recipe (no seeded RNG, no
+    GPU-dependent pool cap). The dense fp32 pairwise matrix (|M|² — why
+    coreset_size is an absolute cap) is built once at fill, the replaced row
+    recomputed with one GEMV and rescanned; passes repeat until a
+    zero-replacement epoch, capped at recipe["coreset_epochs"]. Returns the
+    recipe as given plus the post-fit counters (bank_patches, patches_seen,
+    replacements, epochs_run — deliberately not the FPS pool-counter names)."""
+    device = device or DEVICE
+    size = max(1, int(recipe["coreset_size"]))
+    bank, filled, seen, replacements, epochs = None, 0, 0, 0, 0
+    for _ in range(max(1, int(recipe["coreset_epochs"]))):
+        epochs += 1
+        replaced = 0
+        for batch in batches:
+            for p in batch.to(device=device, dtype=torch.float32):
+                seen += 1
+                if filled < size:
+                    if bank is None:
+                        bank = torch.empty(size, p.shape[0], device=device)
+                    bank[filled] = p
+                    filled += 1
+                    if filled == size:
+                        dist = torch.cdist(bank, bank)
+                        dist.fill_diagonal_(float("inf"))
+                        a2 = _row_sq_norms(bank)
+                    continue
+                i, j = divmod(int(dist.argmin()), size)
+                if float(chunked_cdist_min(p.view(1, -1), bank)) > float(dist[i, j]):
+                    bank[i] = p
+                    a2[i] = (p * p).sum()
+                    dist[i] = _sq_dist_to_point(bank, a2, p).clamp_min_(0).sqrt_()
+                    dist[:, i] = dist[i]
+                    dist[i, i] = float("inf")
+                    replaced += 1
+        replacements += replaced
+        if filled < size or replaced == 0:
+            break
+    if bank is None:
+        bank = torch.empty(0, 0, device=device)
+    meta = {**recipe, "bank_patches": int(min(filled, size)), "patches_seen": int(seen),
+            "replacements": int(replacements), "epochs_run": int(epochs)}
+    print("memory bank:", meta)
+    return bank[:filled], meta
+
+
 def finalize_pool(pool_feats, recipe, pool_budget, device=None):
     """Finalize a patch pool into a coreset bank: concatenate the per-sample
     pooled features, cap to the pool budget and greedy-coreset it (ratio from
