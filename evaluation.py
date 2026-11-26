@@ -60,6 +60,29 @@ def evaluate_run(res, fpr_target=0.02):
                 **{f"recall_{k}": round(v, 3) for k, v in sorted(recall.items())})
 
 
+def go_no_go(metrics, auroc_min=0.95, recall_min=0.90, fpr_max=0.02):
+    """Per-criterion go/no-go verdicts for one metrics dict (study §4).
+
+    PASS/FAIL per criterion — image AUROC at auroc_min, recall per defect
+    family (every recall_* key except recall_untagged) at recall_min, and
+    empirical FPR at fpr_max — each with its observed value alongside, so an
+    audit shows which criterion failed instead of a single opaque pass/fail.
+    Zero recall families raises loudly: a metric-key rename must never
+    produce a vacuous PASS."""
+    families = [k for k in metrics if k.startswith("recall_") and k != "recall_untagged"]
+    if not families:
+        raise ValueError(f"no recall families in metrics (recall_* keys besides "
+                         f"recall_untagged): {sorted(metrics)}")
+    v = {"auroc": {"verdict": "PASS" if metrics["auroc"] >= auroc_min else "FAIL",
+                   "observed": metrics["auroc"]}}
+    for k in sorted(families):
+        v[k] = {"verdict": "PASS" if metrics[k] >= recall_min else "FAIL",
+                "observed": metrics[k]}
+    v["fpr"] = {"verdict": "PASS" if metrics["fpr"] <= fpr_max else "FAIL",
+                "observed": metrics["fpr"]}
+    return v
+
+
 def summary_table(runs_dir):
     """Rebuild the cross-run summary from runs/*/metrics.json."""
     rows = []
