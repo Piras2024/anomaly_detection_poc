@@ -38,11 +38,13 @@ def threshold(val_scores, fpr_target, rule="quantile"):
     raise ValueError(f"unknown rule {rule!r}; use 'quantile' or 'rank'")
 
 
-def evaluate_run(res, fpr_target=0.02):
-    """Metrics dict for one run's scores DataFrame (as written by runner.run)."""
+def evaluate_run(res, fpr_target=0.02, rule="quantile"):
+    """Metrics dict for one run's scores DataFrame (as written by runner.run).
+    Operating threshold via threshold() — rule 'quantile' (default) or 'rank';
+    rounding stays at the metric-dict edges."""
     val = res[(res.bucket == "val") & (res.subset == "good")].score
     scrap = res[res.subset == "scrap"]
-    thr = float(np.quantile(val, 1 - fpr_target))
+    thr = threshold(val, fpr_target, rule)
     fpr = float((val >= thr).mean())
     y = np.r_[np.zeros(len(val)), np.ones(len(scrap))]
     s = np.r_[val, scrap.score]
@@ -107,9 +109,9 @@ def resb_sensitivity(res, fpr_target=0.02, manifest=None):
     scrap = res[res.subset == "scrap"]
     rc = manifest.set_index("rel_path").res_code.astype(str)
     val["resb"] = val.rel_path.map(rc).str.upper().str.startswith("B", na=False)
-    thr_all = float(np.quantile(val.score, 1 - fpr_target))
+    thr_all = threshold(val.score, fpr_target)
     val_clean = val[~val.resb]
-    thr_clean = float(np.quantile(val_clean.score, 1 - fpr_target))
+    thr_clean = threshold(val_clean.score, fpr_target)
     return {"n_resb": int(val.resb.sum()),
             "thr_all": thr_all, "thr_clean": thr_clean,
             "fpr_all": float((val.score >= thr_all).mean()),
@@ -125,7 +127,7 @@ def gray_zone_report(res, fpr_target=0.02):
     if len(gray) == 0:
         return None
     val = res[(res.bucket == "val") & (res.subset == "good")].score
-    thr = float(np.quantile(val, 1 - fpr_target))
+    thr = threshold(val, fpr_target)
     flagged = gray[gray.score >= thr]
     return {"total": len(gray), "flagged": len(flagged), "threshold": thr,
             "paths": [Path(p).name for p in flagged.rel_path]}
