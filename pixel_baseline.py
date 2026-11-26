@@ -29,27 +29,25 @@ from scipy import ndimage
 from framing import crop_of, hole_centroids
 
 
-def _satellite_disks(img, cx, cy, radius, hole_gray_max, sat_margin_px, downscale):
-    """Exclusion disks (boolean mask) for the detected bolt holes: the framing
-    hole centroids, each disk's radius the hole's equivalent-area radius plus
-    the margin. The area comes from the dark component each centroid belongs
-    to on the downscaled frame (nearest component when a rounded centroid
-    lands off-mask), scaled back to native px: r = sqrt(area / pi) * downscale."""
-    h, w = img.shape
-    mask = np.zeros((h, w), bool)
+def _satellite_holes(img, cx, cy, radius, hole_gray_max, downscale):
+    """The detected bolt holes as (x, y, r_hole) native-px triplets: the
+    framing hole centroids, each hole's equivalent-area radius from the dark
+    component the centroid belongs to on the downscaled frame (nearest
+    component when a rounded centroid lands off-mask), scaled back to native
+    px: r = sqrt(area / pi) * downscale."""
     small = img[::downscale, ::downscale]
     cents = hole_centroids(small, cx, cy, radius, downscale=downscale)
     if not cents:
-        return mask
+        return []
     cxs, cys, rs = cx / downscale, cy / downscale, radius / downscale
     yy, xx = np.mgrid[0:small.shape[0], 0:small.shape[1]]
     dark = (small < hole_gray_max) & (np.hypot(xx - cxs, yy - cys) <= 0.95 * rs)
     lab, n = ndimage.label(dark)
     if n == 0:
-        return mask
+        return []
     areas = np.bincount(lab.ravel())
     comps = ndimage.center_of_mass(dark, lab, range(1, n + 1))
-    yy, xx = np.mgrid[0:h, 0:w]
+    holes = []
     for fx, fy in cents:
         sx, sy = fx / downscale, fy / downscale
         sy_i, sx_i = int(round(sy)), int(round(sx))
@@ -57,7 +55,20 @@ def _satellite_disks(img, cx, cy, radius, hole_gray_max, sat_margin_px, downscal
         lid = lab[sy_i, sx_i] if on_grid else 0
         if lid == 0:
             lid = int(np.argmin([np.hypot(cy_ - sy, cx_ - sx) for cy_, cx_ in comps])) + 1
-        r_hole = np.sqrt(areas[lid] / np.pi) * downscale
+        holes.append((fx, fy, np.sqrt(areas[lid] / np.pi) * downscale))
+    return holes
+
+
+def _satellite_disks(img, cx, cy, radius, hole_gray_max, sat_margin_px, downscale):
+    """Exclusion disks (boolean mask) for the detected bolt holes: one disk
+    per hole from `_satellite_holes`, its radius the hole's equivalent-area
+    radius plus the margin."""
+    mask = np.zeros(img.shape, bool)
+    holes = _satellite_holes(img, cx, cy, radius, hole_gray_max, downscale)
+    if not holes:
+        return mask
+    yy, xx = np.mgrid[0:img.shape[0], 0:img.shape[1]]
+    for fx, fy, r_hole in holes:
         mask |= np.hypot(xx - fx, yy - fy) <= r_hole + sat_margin_px
     return mask
 
@@ -116,5 +127,53 @@ def region_masks(row, img, r_in=0.85, r_out=1.06, hole_gray_max=80,
     bordino = _bordino(img, hole_gray_max, hole_dilation)
     faccia = rr <= r_in * r
     anello = (rr >= r_in * r) & (rr <= r_out * r)
+    return {"faccia": faccia & ~satellite, "anello": anello & ~satellite,
+            "bordino": bordino & ~satellite, "satellite": satellite}
+
+
+def project_masks(masks, row, img, input_size, sigma, r_in=0.85, r_out=1.06,
+                  sat_margin_px=16, hole_gray_max=80, fallback_radius=730.0,
+                  downscale=4, bleed_sigma=2.0):
+    """Projected region masks on the model's map grid: the same four-mask dict
+    as `region_masks`, shaped (input_size, input_size), for masked PatchCore
+    aggregation. `masks` is the native dict `region_masks` returned for the
+    same row + crop `img`; `sigma` is the map's gaussian smoothing sigma
+    (PocConfig.score_sigma).
+
+    1696->448 (crop side -> input_size) is not an integer ratio, so nothing is
+    downsampled by slicing: the scale s = input_size / crop width re-derives
+    the geometry directly on the map grid with scaled parameters —
+
+    - faccia/anello: the ring recomputed in native px about the scaled piece
+      center (a disc at native (cx, cy) lands at (cx*s, cy*s));
+    - satellite: one exclusion disk per detected hole, center c*s, radius
+      (r_hole + sat_margin_px)*s plus a bleed of bleed_sigma * sigma (default
+      2, the approved minimum: the map's gaussian smears hole-edge values
+      about 2 sigma past the disk edge, and they must stay excluded);
+    - bordino: nearest sampling of the native mask onto the map grid — the
+      dilation is baked in natively, no scaled-parameter recomputation.
+
+    The satellite exclusion is applied to every region mask, as natively. Knob
+    defaults are the canonical constants of `region_masks`."""
+    h, w = img.shape
+    s = input_size / w
+    rect = crop_of(row)
+    off_x, off_y = (rect[0], rect[1]) if rect else (0, 0)
+    d = float(row.bbox_d)
+    if np.isfinite(d):
+        cx = float(row.bbox_x) + d / 2 - off_x
+        cy = float(row.bbox_y) + d / 2 - off_y
+        r = d / 2
+    else:
+        cx, cy, r = w / 2, h / 2, fallback_radius
+    yy, xx = np.mgrid[0:input_size, 0:input_size]
+    rr = np.hypot(xx - cx * s, yy - cy * s) / s
+    faccia = rr <= r_in * r
+    anello = (rr >= r_in * r) & (rr <= r_out * r)
+    satellite = np.zeros((input_size, input_size), bool)
+    for fx, fy, r_hole in _satellite_holes(img, cx, cy, r, hole_gray_max, downscale):
+        satellite |= np.hypot(xx - fx * s, yy - fy * s) <= (r_hole + sat_margin_px) * s + bleed_sigma * sigma
+    ny, nx = (yy / s).astype(int), (xx / s).astype(int)
+    bordino = masks["bordino"][ny, nx]
     return {"faccia": faccia & ~satellite, "anello": anello & ~satellite,
             "bordino": bordino & ~satellite, "satellite": satellite}
