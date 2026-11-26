@@ -18,7 +18,7 @@ untouched by the mode.
 
 **Blocked by:** 01 (sequential builder seam), 02 (recipe schema growth).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] Fit dispatches on the recipe's coreset mode; the FPS path's behavior,
       meta and counters are unchanged
@@ -36,3 +36,20 @@ untouched by the mode.
       drifted fields and instructs to refit
 - [ ] CPU-only black-box seam tests (fixed fake extractor, synthetic loader,
       tiny tensors, no dataset tree, no GPU)
+
+## Answer
+
+`MemoryBank.fit` now dispatches on the recipe's `coreset_mode` (commit 97177b1
+on sc/03-fit-dispatch): the FPS statements are byte-for-byte unchanged, and the
+sequential branch extracts the per-loader-batch patch tensors in manifest
+order into a re-iterable list (the builder replays the stream once per epoch)
+handed straight to `sequential_coreset` on the fit device — no pool list, no
+per-image sampling, no rng, no pool-cap/VRAM-fraction arithmetic; the
+builder's finalized meta (bank_patches, patches_seen, replacements,
+epochs_run, no pool_patches) becomes the bank meta. Covered by
+tests/test_fit_dispatch.py (6 CPU-only black-box seam tests: builder counters,
+pool_max ignored, bit-identical refits, tiny train set = whole coreset,
+save/load round-trip with equal scores + identical meta, drifted
+coreset_size/coreset_mode named with a refit instruction, FPS meta guard);
+full suite 38 passed / 0 failed. runner.py untouched (tiled+sequential comes
+with ticket 04).
