@@ -36,7 +36,7 @@ from torch import nn
 from torch.utils.data import DataLoader, Dataset
 from tqdm.auto import tqdm
 
-from framing import PIPELINE_VERSION
+from framing import FRAME_H, FRAME_W, PIPELINE_VERSION
 from preprocessing import load_frame
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -66,7 +66,7 @@ class PocImageDataset(Dataset):
     positional index)."""
 
     def __init__(self, rows, input_size, root, mean=None, std=None,
-                 frame_w=2592, frame_h=1944, rotation=False):
+                 frame_w=FRAME_W, frame_h=FRAME_H, rotation=False):
         self.rows = list(rows.itertuples())
         self.size = input_size
         self.root = Path(root)

@@ -4,8 +4,9 @@ prepared the same way — decode to grayscale, canonical rotation to the
 bolt-hole orientation, registered crop, optional square resize — behind one
 public function, load_frame(path, row, *, rotation=False, crop=True,
 resize=None) -> grayscale numpy array. One call, visible in one line: a
-researcher frames any image the same way everywhere, and a framing fix lands
-once for the dataset, the tiled scorer, the pixel baseline and the notebooks.
+researcher prepares any image the same way everywhere, and a prep-rule fix
+lands once for the dataset, the tiled scorer, the pixel baseline and the
+notebooks.
 
 Naming split: the module is named after the CV-standard term (preprocessing);
 the domain concept remains the prep-time rule as defined in GLOSSARY.md —
