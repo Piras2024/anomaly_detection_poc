@@ -38,3 +38,16 @@ _Avoid_: central hole, hole rim, bordo
 The four identical rotating bolt holes around the piece, excluded from every region's
 score because they are positioning noise, not defects.
 _Avoid_: fori satelliti, satellite holes' noise
+
+## Decision
+
+**Manifest**:
+The per-image table of record: provenance, condition, label, split, QA flags and the
+framing measurements. Written once by dataset preparation, augmented in memory by framing;
+everything downstream reads it.
+_Avoid_: dataset index, CSV, metadata table
+
+**Gray-zone**:
+The borderline bucket — images tagged as doubtful or acceptable — scored and reported but
+excluded from training-good and from headline metrics.
+_Avoid_: borderline set, gray bucket
