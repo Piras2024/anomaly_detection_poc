@@ -46,11 +46,13 @@ def build_manifest(entries):
     })
 
 
-def run_once(tmp, name, cfg):
+def run_once(tmp, name, cfg, poc=None, run_name="run"):
     """One full runner.run() in a temp world: seven tiny gray PNGs and a
     manifest with 2 train-good, 2 val-good, 2 test-scrap and 1 gray row, the
     extractor swapped for the fake. Returns (root, manifest, banks, run_dir);
-    run() takes the final run dir itself (run_design creates the stamped dirs)."""
+    run() takes the final run dir itself (run_design creates the stamped dirs).
+    `poc` defaults to the study defaults with the fake backbone; repeated calls
+    in one temp world share the bank cache (distinct `run_name`s)."""
     root = Path(tmp)
     for rel, (left, right) in [("train_a.png", (0, 0)), ("train_b.png", (255, 255)),
                                ("val_a.png", (10, 200)), ("val_b.png", (30, 180)),
@@ -65,12 +67,12 @@ def run_once(tmp, name, cfg):
                   for c in "ab"]
                + [dict(rel_path="gray_a.png", subset="good", split="gray", defect="none")])
     manifest = build_manifest(entries)
-    banks, run_dir = root / "banks", root / "run"
+    banks, run_dir = root / "banks", root / run_name
     old = runner.PatchFeatureExtractor
     runner.PatchFeatureExtractor = BlockMeanExtractor
     try:
         runner.run("forate", name, cfg, manifest, {}, root=root, run_dir=run_dir,
-                   banks_dir=banks, poc=runner.PocConfig(backbone="fake_block_mean"),
+                   banks_dir=banks, poc=poc or runner.PocConfig(backbone="fake_block_mean"),
                    keep_maps=10)
     finally:
         runner.PatchFeatureExtractor = old
