@@ -11,7 +11,10 @@ returns one record per row — plain dicts with keys exactly
 (float), the full anomaly map and the latency in ms. The map is ALWAYS
 present — global: the smoothed map at (input_size, input_size); tiled: the
 native-resolution canvas at the loaded image's (H, W) — and the caller
-decides keep or discard (scores.csv stores the max).
+decides keep or discard. The image score is the max of the smoothed map in
+the global path and the mean of the top-k tile scores in the tiled path
+(cmap.max() coincides with it only for the global map, or tile_topk=1);
+scores.csv stores whatever score the seam put in the record.
 
 Latency scope + warmup rule (the one authoritative statement; supersedes the
 scattered copies that lived in runner.py, tiling.py and the tiled per-image
@@ -37,10 +40,9 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from scipy import ndimage
-from torch.utils.data import DataLoader
 
 from framing import crop_of
-from patchcore import DEVICE, PocImageDataset
+from patchcore import DEVICE, poc_image_loader
 from tiling import load_gray, make_tile_tensor, tile_keeps, tile_positions
 
 
@@ -49,72 +51,87 @@ def score_rows(rows, root, extractor, bank, cfg, poc):
 
     Returns a list of records, one per row, in row order: dicts with keys
     exactly {"row", "score", "cmap", "latency_ms"} — the manifest row, the
-    image score (float, the max of the returned map), the full anomaly map
-    (always present; global at (input_size, input_size), tiled at the loaded
-    image's native (H, W)) and the latency in ms under the module's latency
-    scope + warmup rule (see the module docstring). Global and tiled modes
-    dispatch on cfg["tiling"] and share this one interface.
+    image score (float: the max of the smoothed map in the global path, the
+    mean of the top-k tile scores in the tiled path — the same as cmap.max()
+    only for the global map, or tile_topk=1), the full anomaly map (always
+    present; global at (input_size, input_size), tiled at the loaded image's
+    native (H, W)) and the latency in ms under the module's latency scope +
+    warmup rule (see the module docstring). Global and tiled modes dispatch
+    on cfg["tiling"] and share this one interface.
     """
     if cfg["tiling"]:
-        return _score_rows_tiled(rows, root, extractor, bank, cfg, poc)
-    return _score_rows_global(rows, root, extractor, bank, cfg, poc)
+        recs = _score_rows_tiled(rows, root, extractor, bank, cfg, poc)
+    else:
+        recs = _score_rows_global(rows, root, extractor, bank, cfg, poc)
+    # Warmup rule, applied in one place: the first scored image of every
+    # score_rows call is warmup; the private paths only measure.
+    if recs:
+        recs[0]["latency_ms"] = np.nan
+    return recs
+
+
+def _score_patch(bank, f_j, out_size, sigma, forward_share_s):
+    """One patch's scoring block, shared by both paths: k-NN distance to the
+    bank -> bilinear upsample to (out_size, out_size) -> gaussian smoothing.
+    Returns (smoothed map, latency seconds attributed to the patch: the
+    batch's forward share plus the patch's own k-NN + upsample + smoothing —
+    the latency-attribution shape of the module rule)."""
+    t1 = time.perf_counter()
+    m = bank.score_image(f_j)
+    m = F.interpolate(torch.from_numpy(m)[None, None], size=(out_size, out_size),
+                      mode="bilinear", align_corners=False)[0, 0].numpy()
+    m = ndimage.gaussian_filter(m, sigma)
+    return m, forward_share_s + time.perf_counter() - t1
 
 
 def _score_rows_global(rows, root, extractor, bank, cfg, poc):
     """Global path: dataset -> loader -> batched forward -> k-NN -> upsample
     -> smooth -> max. Batched forwards are attributed evenly across their
-    images; the first image of the call is warmup (NaN latency)."""
+    images (forward time / batch size + each image's own k-NN + map
+    aggregation, via _score_patch). This path only measures: the warmup NaN
+    on the first record is applied once in score_rows."""
     S = cfg["input_size"]
-    loader = DataLoader(PocImageDataset(rows, S, root, rotation=bool(cfg["rotation"])),
-                        batch_size=8, num_workers=0, shuffle=False)
+    loader = poc_image_loader(rows, S, root, rotation=bool(cfg["rotation"]))
     out = []
     for x, idx in loader:
         t0 = time.perf_counter()
         f = extractor(x.to(DEVICE))
         forward_s = time.perf_counter() - t0
         for j in range(f.shape[0]):
-            t1 = time.perf_counter()
-            m = bank.score_image(f[j])
-            amap = F.interpolate(torch.from_numpy(m)[None, None], size=(S, S),
-                                 mode="bilinear", align_corners=False)[0, 0].numpy()
-            amap = ndimage.gaussian_filter(amap, poc.score_sigma)
-            lat_ms = (forward_s / f.shape[0] + time.perf_counter() - t1) * 1000.0
+            amap, lat_s = _score_patch(bank, f[j], S, poc.score_sigma,
+                                       forward_s / f.shape[0])
             r = rows.iloc[int(idx[j])]
             out.append({"row": r, "score": float(amap.max()), "cmap": amap,
-                        "latency_ms": lat_ms})
-    if out:
-        out[0]["latency_ms"] = np.nan
+                        "latency_ms": lat_s * 1000.0})
     return out
 
 
 def _score_rows_tiled(rows, root, extractor, bank, cfg, poc):
     """Tiled path: per image, tiles -> batches -> forward -> k-NN -> upsample
-    -> smooth -> canvas max -> top-k. The first image of the call is warmup
-    (NaN latency)."""
+    -> smooth -> canvas max -> top-k. This path only measures: the warmup NaN
+    on the first record is applied once in score_rows."""
     root = Path(root)
     out = []
-    for k_img, (_, row) in enumerate(rows.iterrows()):
+    for _, row in rows.iterrows():
         crop = crop_of(row) if cfg["crop"] else None
         score, canvas, lat_ms = _score_image_tiled(
-            extractor, bank, root / row.rel_path, cfg, crop=crop,
-            row=row if crop else None, tile_topk=poc.tile_topk,
+            extractor, bank, root / row.rel_path, cfg, tile_topk=poc.tile_topk,
             pad_px=poc.tile_pad_px, score_sigma=poc.score_sigma,
-            rotation=bool(cfg["rotation"]))
-        out.append({"row": row, "score": score,
-                    "latency_ms": np.nan if k_img == 0 else lat_ms, "cmap": canvas})
+            rotation=bool(cfg["rotation"]), crop=crop,
+            row=row if crop else None)
+        out.append({"row": row, "score": score, "latency_ms": lat_ms,
+                    "cmap": canvas})
     return out
 
 
 @torch.no_grad()
-def _score_image_tiled(extractor, bank, path, cfg, crop=None, row=None,
-                       tile_topk=3, pad_px=100, score_sigma=4.0, device=None,
-                       rotation=False):
+def _score_image_tiled(extractor, bank, path, cfg, *, tile_topk, pad_px,
+                       score_sigma, rotation=False, crop=None, row=None):
     """Score one image at native resolution (internal detail of the tiled
     path; the seam is score_rows). Returns (image_score, anomaly canvas at
     native resolution, latency_ms over forward + k-NN + map aggregation).
     `rotation=True` warps the frame to the canonical bolt-hole orientation
     first (requires `row`, the manifest row carrying rot_deg/bbox)."""
-    device = device or DEVICE
     img = load_gray(path, crop, align_row=row if (rotation and row is not None) else None)
     H, W = img.shape
     ts, stride = cfg["tile_size"], cfg["tile_stride"]
@@ -128,19 +145,16 @@ def _score_image_tiled(extractor, bank, path, cfg, crop=None, row=None,
     tile_scores = []
     latency_s = 0.0
     for i in range(0, len(tiles), 8):
-        batch = torch.cat([make_tile_tensor(t[2]) for t in tiles[i:i + 8]]).to(device)
+        batch = torch.cat([make_tile_tensor(t[2]) for t in tiles[i:i + 8]]).to(DEVICE)
         t0 = time.perf_counter()
         f = extractor(batch)
         forward_s = time.perf_counter() - t0
         for j in range(f.shape[0]):
-            t1 = time.perf_counter()
-            m = bank.score_image(f[j])
-            m = F.interpolate(torch.from_numpy(m)[None, None], size=(ts, ts),
-                              mode="bilinear", align_corners=False)[0, 0].numpy()
-            m = ndimage.gaussian_filter(m, score_sigma)
+            m, lat_s = _score_patch(bank, f[j], ts, score_sigma,
+                                    forward_s / f.shape[0])
             ty, tx, _ = tiles[i + j]
             canvas[ty:ty + ts, tx:tx + ts] = np.maximum(canvas[ty:ty + ts, tx:tx + ts], m)
             tile_scores.append(float(m.max()))
-            latency_s += forward_s / f.shape[0] + (time.perf_counter() - t1)
+            latency_s += lat_s
     top = sorted(tile_scores, reverse=True)[:tile_topk]
     return float(np.mean(top)), canvas, latency_s * 1000.0

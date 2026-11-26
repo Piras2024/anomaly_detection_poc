@@ -13,12 +13,11 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import torch
-from PIL import Image
 
 import runner
 from patchcore import load_bank
 from scoring import score_rows
+from seam_testkit import BlockMeanExtractor, write_lr_png
 
 SCORE_COLUMNS = ["condition", "config", "bucket", "subset", "split", "defect",
                  "rel_path", "score", "latency_ms"]
@@ -29,41 +28,6 @@ GLOBAL_CFG = {"tiling": False, "input_size": 8, "layers": ["layer2"],
               "crop": False, "rotation": False}
 TILED_CFG = {"tiling": True, "tile_size": 8, "tile_stride": 8,
              "layers": ["layer2"], "crop": False, "rotation": False}
-
-
-class BlockMeanExtractor:
-    """Extractor stand-in with the module interface run() builds and uses
-    (.to(device).eval(), called on a batch): the feature at each grid cell is
-    the mean of channel 0 (normalized gray) over that cell's block, so scores
-    track the input content. Stateless: two instances behave identically, so
-    the test can re-score through the seam."""
-
-    def __init__(self, backbone=None, layers=None, cell=4):
-        self.backbone = "fake_block_mean"
-        self.layers = list(layers or ["layer2"])
-        self.cell = cell
-
-    def to(self, device):
-        return self
-
-    def eval(self):
-        return self
-
-    @torch.no_grad()
-    def __call__(self, x):
-        b, _, H, W = x.shape
-        h, w = H // self.cell, W // self.cell
-        blocks = (x[:, 0, :h * self.cell, :w * self.cell]
-                  .reshape(b, h, self.cell, w, self.cell).mean(dim=(2, 4)))
-        return blocks.unsqueeze(1)
-
-
-def write_lr_png(path, left=0, right=255, size=16):
-    """A size x size gray PNG: left half `left`, right half `right`."""
-    arr = np.empty((size, size), dtype=np.uint8)
-    arr[:, :size // 2] = left
-    arr[:, size // 2:] = right
-    Image.fromarray(arr, mode="L").save(path)
 
 
 def build_manifest(entries):

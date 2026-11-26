@@ -34,7 +34,7 @@ import torch.nn.functional as F
 import torchvision
 from PIL import Image
 from torch import nn
-from torch.utils.data import Dataset
+from torch.utils.data import DataLoader, Dataset
 from tqdm.auto import tqdm
 
 from framing import PIPELINE_VERSION, load_aligned
@@ -92,6 +92,18 @@ class PocImageDataset(Dataset):
         arr = np.asarray(img, dtype=np.float32) / 255.0
         t = torch.from_numpy(arr).unsqueeze(0).repeat(3, 1, 1)
         return (t - self.mean) / self.std, i
+
+
+FORWARD_BATCH = 8
+
+
+def poc_image_loader(rows, input_size, root, rotation=False, batch_size=FORWARD_BATCH):
+    """DataLoader over PocImageDataset with the study's canonical batching:
+    FORWARD_BATCH images per forward, in manifest order, no workers. The
+    batch size is a named constant shared by the bank fit and the scoring
+    seam because latency attribution divides the forward time by it."""
+    return DataLoader(PocImageDataset(rows, input_size, root, rotation=rotation),
+                      batch_size=batch_size, num_workers=0, shuffle=False)
 
 
 class PatchFeatureExtractor(nn.Module):

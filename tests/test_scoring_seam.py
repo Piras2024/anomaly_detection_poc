@@ -13,33 +13,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
-from PIL import Image
 from scipy import ndimage
 
 from patchcore import MEAN, STD, MemoryBank
 from scoring import score_rows
+from seam_testkit import BlockMeanExtractor, write_lr_png
 
 CPU = torch.device("cpu")
 TOL = 1e-4
-
-
-class BlockMeanExtractor:
-    """Extractor stand-in whose features depend on the input: the feature at
-    each grid cell is the mean of channel 0 (normalized gray) over that
-    cell's block, so uniform-content regions give exactly predictable
-    feature values (and tile scores)."""
-
-    def __init__(self, cell):
-        self.cell = cell
-        self.layers = ["layer2", "layer3"]
-        self.backbone = "fake_block_mean"
-
-    def __call__(self, x):
-        b, _, H, W = x.shape
-        h, w = H // self.cell, W // self.cell
-        blocks = (x[:, 0, :h * self.cell, :w * self.cell]
-                  .reshape(b, h, self.cell, w, self.cell).mean(dim=(2, 4)))
-        return blocks.unsqueeze(1)
 
 
 class FakePoc:
@@ -70,14 +51,6 @@ def one_patch_bank():
     bank.bank = torch.tensor([[norm_gray(128.0)]], dtype=torch.float32)
     bank.meta = {"fake": True}
     return bank
-
-
-def write_lr_png(path, left=0, right=255, size=16):
-    """A size x size gray PNG: left half `left`, right half `right`."""
-    arr = np.empty((size, size), dtype=np.uint8)
-    arr[:, :size // 2] = left
-    arr[:, size // 2:] = right
-    Image.fromarray(arr, mode="L").save(path)
 
 
 def manifest_rows(*rel_paths):

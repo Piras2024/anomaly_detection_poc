@@ -2,8 +2,8 @@
 """Experiment runner for the PatchCore POC (POC §5 experiment matrix).
 
 One `run()` call executes a single (condition, config) experiment end to end:
-split rows -> memory bank (cached) -> score val/test/gray buckets through the
-scoring seam -> per-run artifacts. Study constants live in `PocConfig`;
+split rows -> memory bank (cached) -> score the val/test/gray row sets through
+the scoring seam -> per-run artifacts. Study constants live in `PocConfig`;
 experiment parameters come in fully specified via the design (no presets, no
 defaults: an empty design runs nothing); nothing is read from notebook globals.
 
@@ -37,7 +37,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
-from torch.utils.data import DataLoader
 from tqdm.auto import tqdm
 
 from evaluation import evaluate_run
@@ -47,11 +46,11 @@ from patchcore import (
     DEVICE,
     MemoryBank,
     PatchFeatureExtractor,
-    PocImageDataset,
     bank_recipe,
     default_pool_max,
     finalize_pool,
     load_bank,
+    poc_image_loader,
     pool_cap,
     save_bank,
     set_seed,  # noqa: F401 -- re-exported: the notebook calls runner.set_seed
@@ -63,6 +62,8 @@ from tiling import (
     tile_keeps,
     tile_positions,
 )
+
+CANVAS_DOWNSAMPLE = 4  # maps.npz stores the tiled canvas at this downsample factor
 
 
 @dataclass
@@ -302,14 +303,13 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
             else:
                 df_.loc[:, ["crop_x", "crop_y", "crop_w"]] = np.nan
 
-        def loader(rows):
-            return DataLoader(PocImageDataset(rows, S, root, rotation=bool(cfg["rotation"])),
-                              batch_size=8, num_workers=0, shuffle=False)
-
         if bp.exists() and not force_refit:
             bank = load_bank(bp, expected_recipe=recipe)
         else:
-            bank = MemoryBank().fit(extractor, loader(train_rows), recipe=recipe, pool_max=pool_max)
+            fit_loader = poc_image_loader(train_rows, S, root,
+                                          rotation=bool(cfg["rotation"]))
+            bank = MemoryBank().fit(extractor, fit_loader, recipe=recipe,
+                                    pool_max=pool_max)
             save_bank(bank, bp)
 
         for bucket, rows in [("val", val_rows), ("test", test_rows), ("gray", gray_rows)]:
@@ -332,10 +332,12 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
             rng = random.Random(42)
             test_recs = [test_recs[i] for i in sorted(rng.sample(range(len(test_recs)), keep_maps))]
         # The seam returns maps at native/working resolution; tiled runs store
-        # the canvas downsampled by 4, global runs the full working-resolution map.
+        # the canvas downsampled by CANVAS_DOWNSAMPLE, global runs the full
+        # working-resolution map.
         np.savez_compressed(run_dir / "maps.npz",
                             **{f"map_{i:03d}":
-                               (r["cmap"][::4, ::4] if tiling else r["cmap"]).astype(np.float16)
+                               (r["cmap"][::CANVAS_DOWNSAMPLE, ::CANVAS_DOWNSAMPLE]
+                                if tiling else r["cmap"]).astype(np.float16)
                                for i, r in enumerate(test_recs)})
         with open(run_dir / "maps_index.json", "w") as f:
             json.dump([r["row"].rel_path for r in test_recs], f)
