@@ -2,7 +2,9 @@
 """Cache-path identity tests through the runner.bank_path seam only: the bank
 cache key is hashed from condition, config name, the sorted training file list
 and the bank recipe — deterministic for identical inputs, new on any single
-change (every recipe field, train list, condition, name)."""
+change (every recipe field, train list, condition, name). Overrides are full
+kwargs dicts because the recipe builder normalizes inapplicable keys to null:
+a size/epoch change is only observable with the mode flipped to sequential."""
 from pathlib import Path
 
 import runner
@@ -12,23 +14,26 @@ BANKS = Path("/tmp/kilo/banks_test")
 TRAIN = ["good/001.png", "good/002.png", "good/003.png"]
 
 CHANGED = {
-    "backbone": "resnet50",
-    "layers": ["layer2"],
-    "tiling": True,
-    "rotation": True,
-    "input_size": 96,
-    "tile_size": 256,
-    "tile_stride": 128,
-    "crop_mode": "content",
-    "crop_margin_px": 180,
-    "crop_side": 900,
-    "tile_pad_px": 50,
-    "pipeline_version": 99,
-    "coreset_ratio": 0.25,
-    "pool_seed": 7,
-    "pool_max_gpu": 123,
-    "pool_max_cpu": 456,
-    "vram_fraction": 0.6,
+    "backbone": {"backbone": "resnet50"},
+    "layers": {"layers": ["layer2"]},
+    "tiling": {"tiling": True},
+    "rotation": {"rotation": True},
+    "input_size": {"input_size": 96},
+    "tile_size": {"tile_size": 256},
+    "tile_stride": {"tile_stride": 128},
+    "crop_mode": {"crop_mode": "content"},
+    "crop_margin_px": {"crop_margin_px": 180},
+    "crop_side": {"crop_side": 900},
+    "tile_pad_px": {"tile_pad_px": 50},
+    "pipeline_version": {"pipeline_version": 99},
+    "coreset_mode": {"coreset_mode": "sequential"},
+    "coreset_size": {"coreset_mode": "sequential", "coreset_size": 2048},
+    "coreset_epochs": {"coreset_mode": "sequential", "coreset_epochs": 3},
+    "coreset_ratio": {"coreset_ratio": 0.25},
+    "pool_seed": {"pool_seed": 7},
+    "pool_max_gpu": {"pool_max_gpu": 123},
+    "pool_max_cpu": {"pool_max_cpu": 456},
+    "vram_fraction": {"vram_fraction": 0.6},
 }
 
 
@@ -55,9 +60,10 @@ def test_cache_path_sorts_the_train_file_list():
 
 
 def test_cache_path_new_on_any_recipe_field_change():
+    assert set(CHANGED) == RECIPE_KEYS
     base = runner.bank_path(BANKS, "forate", "base", TRAIN, recipe())
-    for key in sorted(RECIPE_KEYS):
-        other = runner.bank_path(BANKS, "forate", "base", TRAIN, recipe(**{key: CHANGED[key]}))
+    for key, over in sorted(CHANGED.items()):
+        other = runner.bank_path(BANKS, "forate", "base", TRAIN, recipe(**over))
         assert other != base, f"cache key unchanged after changing recipe field {key}"
 
 
