@@ -58,10 +58,10 @@ from patchcore import (
     save_bank,
     set_seed,  # noqa: F401 -- re-exported: the notebook calls runner.set_seed
 )
+from scoring import _score_image_tiled as score_image_tiled
 from tiling import (
     load_gray,
     make_tile_tensor,
-    score_image_tiled,
     tile_keeps,
     tile_positions,
 )
