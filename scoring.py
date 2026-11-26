@@ -43,7 +43,8 @@ from scipy import ndimage
 
 from framing import crop_of
 from patchcore import DEVICE, poc_image_loader
-from tiling import load_gray, make_tile_tensor, tile_keeps, tile_positions
+from preprocessing import load_frame
+from tiling import make_tile_tensor, tile_keeps, tile_positions
 
 
 def score_rows(rows, root, extractor, bank, cfg, poc):
@@ -113,33 +114,34 @@ def _score_rows_tiled(rows, root, extractor, bank, cfg, poc):
     root = Path(root)
     out = []
     for _, row in rows.iterrows():
-        crop = crop_of(row) if cfg["crop"] else None
         score, canvas, lat_ms = _score_image_tiled(
-            extractor, bank, root / row.rel_path, cfg, tile_topk=poc.tile_topk,
-            pad_px=poc.tile_pad_px, score_sigma=poc.score_sigma,
-            rotation=bool(cfg["rotation"]), crop=crop,
-            row=row if crop else None)
+            extractor, bank, root / row.rel_path, row, cfg,
+            tile_topk=poc.tile_topk, pad_px=poc.tile_pad_px,
+            score_sigma=poc.score_sigma,
+            rotation=bool(cfg["rotation"]), crop=bool(cfg["crop"]))
         out.append({"row": row, "score": score, "latency_ms": lat_ms,
                     "cmap": canvas})
     return out
 
 
 @torch.no_grad()
-def _score_image_tiled(extractor, bank, path, cfg, *, tile_topk, pad_px,
-                       score_sigma, rotation=False, crop=None, row=None):
+def _score_image_tiled(extractor, bank, path, row, cfg, *, tile_topk, pad_px,
+                       score_sigma, rotation=False, crop=True):
     """Score one image at native resolution (internal detail of the tiled
     path; the seam is score_rows). Returns (image_score, anomaly canvas at
     native resolution, latency_ms over forward + k-NN + map aggregation).
-    `rotation=True` warps the frame to the canonical bolt-hole orientation
-    first (requires `row`, the manifest row carrying rot_deg/bbox)."""
-    img = load_gray(path, crop, align_row=row if (rotation and row is not None) else None)
+    The frame loads through the prep seam, load_frame(path, row, ...) with
+    the design's rotation/crop flags passed straight through; `row` is the
+    manifest row carrying the framing columns the flags read."""
+    img = load_frame(path, row, rotation=rotation, crop=crop)
     H, W = img.shape
     ts, stride = cfg["tile_size"], cfg["tile_stride"]
     ys, xs = tile_positions(H, W, ts, stride)
-    ox, oy = (int(row.crop_x), int(row.crop_y)) if (row is not None and crop is not None) else (0, 0)
+    rect = crop_of(row) if crop else None
+    ox, oy = (int(row.crop_x), int(row.crop_y)) if rect is not None else (0, 0)
     canvas = np.zeros((H, W), dtype=np.float32)
     tiles = [(ty, tx, img[ty:ty + ts, tx:tx + ts]) for ty in ys for tx in xs
-             if row is None or tile_keeps(row, ty, tx, ts, ox, oy, pad_px=pad_px)]
+             if rect is None or tile_keeps(row, ty, tx, ts, ox, oy, pad_px=pad_px)]
     if not tiles:
         tiles = [(ty, tx, img[ty:ty + ts, tx:tx + ts]) for ty in ys for tx in xs]
     tile_scores = []

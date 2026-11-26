@@ -55,9 +55,9 @@ from patchcore import (
     save_bank,
     set_seed,  # noqa: F401 -- re-exported: the notebook calls runner.set_seed
 )
+from preprocessing import load_frame
 from scoring import score_rows
 from tiling import (
-    load_gray,
     make_tile_tensor,
     tile_keeps,
     tile_positions,
@@ -267,7 +267,8 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
             rng = np.random.default_rng(recipe["pool_seed"])
             for _, row in tqdm(list(train_rows.iterrows()), desc="train tiles", leave=False):
                 crop = crop_of(row) if cfg["crop"] else None
-                img = load_gray(root / row.rel_path, crop)
+                img = load_frame(root / row.rel_path, row, rotation=False,
+                                 crop=bool(cfg["crop"]))
                 ts, stride = cfg["tile_size"], cfg["tile_stride"]
                 ys, xs = tile_positions(*img.shape, ts, stride)
                 ox, oy = (int(row.crop_x), int(row.crop_y)) if crop else (0, 0)
