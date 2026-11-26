@@ -332,12 +332,26 @@ class MemoryBank:
 
     @torch.no_grad()
     def fit(self, extractor, loader, pool_max=POOL_MAX_CPU, *, recipe):
-        """Fit the patch pool from `loader` and coreset it into the bank.
+        """Fit the memory bank from `loader`, dispatched on the recipe's
+        coreset mode.
 
-        The bank recipe (bank_recipe output) is required: the coreset ratio
-        and the pool seed are taken from it and the recipe becomes the bank
-        meta, adding only the post-fit derived counters (pool_patches,
-        bank_patches) on top."""
+        The bank recipe (bank_recipe output) is required and becomes the bank
+        meta, adding only the post-fit derived counters. FPS keeps the pool +
+        random per-image sampling + greedy farthest-point path (ratio, pool
+        seed and pool caps from the recipe); sequential streams the extracted
+        patch batches straight through the builder seam — no patch pool ever
+        exists, so the pool seed and caps are skipped entirely and bank
+        content is a deterministic function of the manifest-ordered data and
+        the recipe. The batches materialize re-iterable because the builder
+        replays the stream once per epoch."""
+        if recipe["coreset_mode"] == "sequential":
+            batches = []
+            for x, _ in tqdm(loader, desc="patch features", leave=False):
+                f = extractor(x.to(self.device))
+                B, D, h, w = f.shape
+                batches.append(f.permute(0, 2, 3, 1).reshape(B * h * w, D).cpu())
+            self.bank, self.meta = sequential_coreset(batches, recipe, self.device)
+            return self
         rng = np.random.default_rng(recipe["pool_seed"])
         feats, pool_eff = [], None
         for x, _ in tqdm(loader, desc="patch features", leave=False):
