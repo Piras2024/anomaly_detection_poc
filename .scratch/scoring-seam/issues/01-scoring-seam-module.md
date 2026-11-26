@@ -46,29 +46,34 @@ tiles).
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] scoring.py new module: public `score_rows(rows, root, extractor, bank, cfg, poc)`;
+- [x] scoring.py new module: public `score_rows(rows, root, extractor, bank, cfg, poc)`;
       its module docstring OWNS the latency scope + warmup rule (today the rule lives in
       three docstrings — runner.py, tiling.py and the tiled function's — this becomes the
       one authoritative statement)
-- [ ] Dispatch on cfg["tiling"]; both paths internal (underscore-private); the tiled
+- [x] Dispatch on cfg["tiling"]; both paths internal (underscore-private); the tiled
       per-image function moved in from tiling.py and no longer public
-- [ ] tiling.py keeps tile_positions, load_gray, make_tile_tensor, tile_keeps and drops
+- [x] tiling.py keeps tile_positions, load_gray, make_tile_tensor, tile_keeps and drops
       score_image_tiled and its latency-rule docstring text
-- [ ] runner.py changes exactly one line (the score_image_tiled import); suite stays
+- [x] runner.py changes exactly one line (the score_image_tiled import); suite stays
       green; `import runner, scoring, tiling` clean
-- [ ] Records: exact keys {row, score, cmap, latency_ms}; global cmap at
+      → NOTE: that one line is `from scoring import _score_image_tiled as
+      score_image_tiled` — the function is underscore-private in scoring.py (previous
+      checkbox), so the runner's single changed import line aliases the private name for
+      the transitional state; the tiling import block simply drops the old name. The
+      migration away from the private function is ticket 02.
+- [x] Records: exact keys {row, score, cmap, latency_ms}; global cmap at
       (input_size, input_size); tiled cmap at native (H, W); score is a float; the map is
       always present
-- [ ] Warmup: the first record of every score_rows call is NaN in both modes; per-image
+- [x] Warmup: the first record of every score_rows call is NaN in both modes; per-image
       latency from the second record on; timed region = forward + k-NN + map aggregation
       only
-- [ ] Seam tests (tests/test_scoring_seam.py): record shape per mode; warmup NaN per call
+- [x] Seam tests (tests/test_scoring_seam.py): record shape per mode; warmup NaN per call
       in both modes + non-NaN from the second record on; global smoothing honors sigma via
       the sigma=0 oracle; tiled canvas max-aggregation + top-k mean image score; black-box,
       CPU, fake extractor, tiny synthetic bank, no dataset tree
-- [ ] Full suite green via the direct command (see Comments)
+- [x] Full suite green via the direct command (see Comments)
 
 ## Comments
 
@@ -88,3 +93,26 @@ tiles).
   columns as today; the tiled path applies `crop_of(row)` when cfg["crop"] and the
   rotation warp via `load_gray(align_row=row)` — the same scattered adapters, relocated
   behind the seam.
+- Resolved (implementer, ticket 01): new `scoring.py` owning scoring behind one public
+  seam, `score_rows(rows, root, extractor, bank, cfg, poc)` → records with keys exactly
+  {row, score, cmap, latency_ms} (global cmap at (input_size, input_size), tiled cmap at
+  the loaded image's native (H, W), score = max of the returned map). Its module
+  docstring is the single authoritative latency scope + warmup rule: forward + k-NN + map
+  aggregation only (prep excluded), batched forwards attributed evenly (forward / batch
+  size + each image's own k-NN + aggregation), first scored image of EVERY score_rows
+  call = NaN in both modes. Dispatch on cfg["tiling"] between `_score_rows_global`
+  (dataset → loader → batched forward → k-NN → upsample → smooth → max — the runner's
+  loop verbatim, so scores are unchanged) and `_score_rows_tiled` → `_score_image_tiled`
+  (moved from tiling.py, now underscore-private; tiling.py keeps only tile_positions,
+  load_gray, make_tile_tensor, tile_keeps and dropped the latency-rule docstring text).
+  runner.py changed in exactly the one score_image_tiled import line (see NOTE above).
+  Tests: `tests/test_scoring_seam.py`, 6 black-box seam tests on CPU (record shape per
+  mode; warmup NaN per call in both modes + latency > 0 from the second record on;
+  global smoothing via the sigma=0 `ndimage.gaussian_filter` oracle; tiled
+  non-overlapping canvas + top-3 mean; overlapping tiles max-aggregation + top-5 mean;
+  input-dependent fake extractor, tiny synthetic one-patch bank, tiny gray PNGs in a
+  temp dir). Suite:
+  `/home/matteopiras/miniconda3/envs/anomaly-poc/bin/python tests/mini_pytest.py tests`
+  — baseline 13 passed / 0 failed; red phase verified (6 failed on the NotImplementedError
+  stub); after implementation 19 passed / 0 failed; `import runner, scoring, tiling`
+  verified clean.
