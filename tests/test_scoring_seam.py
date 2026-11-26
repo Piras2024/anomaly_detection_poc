@@ -16,10 +16,14 @@ import torch
 from scipy import ndimage
 
 from patchcore import MEAN, STD, MemoryBank
+import scoring
 from scoring import score_rows
 from seam_testkit import BlockMeanExtractor, write_lr_png
 
 CPU = torch.device("cpu")
+# This suite's contract is CPU-only; the seam defaults to patchcore.DEVICE,
+# which is cuda on GPU boxes — pin it so the CPU bank and the features agree.
+scoring.DEVICE = CPU
 TOL = 1e-4
 
 

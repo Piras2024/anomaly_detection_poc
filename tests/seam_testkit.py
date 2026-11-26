@@ -33,7 +33,7 @@ class BlockMeanExtractor:
         h, w = H // self.cell, W // self.cell
         blocks = (x[:, 0, :h * self.cell, :w * self.cell]
                   .reshape(b, h, self.cell, w, self.cell).mean(dim=(2, 4)))
-        return blocks.unsqueeze(1)
+        return blocks.unsqueeze(1).to(x.device)
 
 
 def write_lr_png(path, left=0, right=255, size=16):
