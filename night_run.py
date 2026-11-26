@@ -55,18 +55,12 @@ PLAN = [
     ("B seq4k",           seq(4096),      CORE),
     ("B seq8k",           seq(8192),      CORE),
     ("B seq16k",          seq(16384),     CORE),
-    # C — convergenza, primo gradino
-    ("C seq8k e10",       seq(8192, 10),  [g("c5", 448), g("c4g1024", 1024)]),
-    # D — risoluzione / difetti piccoli (c4g1696 e5 = riferimento per il blocco F)
+    # D — risoluzione / difetti piccoli
     ("D seq8k hi-res",    seq(8192),      [g("c4g1696", 1696), g("c6g1024", 1024, L12)]),
     ("D fps tiling",      BASE,           [{"name": "c4", "layers": L23, "crop": True, "rotation": False,
                                             "tiling": True, "tile_size": 512, "tile_stride": 384}]),
     # E — smoothing: solo scoring, riusa i bank del blocco B seq8k
     ("E seq8k sigma2",    seq(8192, score_sigma=2.0), CORE),
-    # F — epoche alte a risoluzione massima (early stop se un'epoca non sostituisce nulla); in fondo perché lunghi
-    ("F seq8k e20 1696",  seq(8192, 20),  [g("c4g1696", 1696)]),
-    ("F seq8k e50 1696",  seq(8192, 50),  [g("c4g1696", 1696)]),
-    ("F seq16k e50 1696", seq(16384, 50), [g("c4g1696", 1696)]),
 ]
 
 # nessun nuovo esperimento parte dopo quest'ora (quello in corso finisce)
