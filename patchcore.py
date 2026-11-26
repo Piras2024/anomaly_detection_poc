@@ -197,7 +197,72 @@ def greedy_coreset(pool, ratio=0.1):
     return pool[torch.tensor(sel)]
 
 
-def sequential_coreset(batches, recipe, device=None):
+SEQ_CHUNK = 4096  # replace phase: patches per NN GEMM (chunk x coreset_size fp32 block)
+
+
+class _SeqState:
+    """The sequential coreset's mutable state once filled: bank, row norms,
+    dense pairwise distance matrix and the cached closest pair (the matrix
+    only changes on a replacement, so it is rescanned only then)."""
+
+    def __init__(self, bank):
+        self.bank, self.size = bank, bank.shape[0]
+        self.dist = torch.cdist(bank, bank)
+        self.dist.fill_diagonal_(float("inf"))
+        self.a2 = _row_sq_norms(bank)
+        self.pair = None
+
+    def closest_pair(self):
+        if self.pair is None:
+            flat = int(self.dist.argmin())
+            self.pair = (flat // self.size, float(self.dist.view(-1)[flat]))
+        return self.pair
+
+    def replace(self, i, p):
+        self.bank[i] = p
+        self.a2[i] = (p * p).sum()
+        self.dist[i] = _sq_dist_to_point(self.bank, self.a2, p).clamp_min_(0).sqrt_()
+        self.dist[:, i] = self.dist[i]
+        self.dist[i, i] = float("inf")
+        self.pair = None
+
+    def replace_chunk(self, c):
+        """Run the replacement rule over chunk `c` in order; returns the
+        number of replacements. Between replacements the bank is fixed, so
+        the chunk's NN distances come from one GEMM and the next replacing
+        patch is found with one host sync. After a replacement only the
+        replaced column is recomputed for the rest of the chunk: rows whose
+        nearest neighbor was the evicted point recompute their row minimum,
+        every other row takes min(old NN, distance to the new point)."""
+        d = torch.cdist(c, self.bank, compute_mode="use_mm_for_euclid_dist").clamp_min_(0)
+        nn, nn_idx = d.min(dim=1)
+        pos, replaced = 0, 0
+        while pos < c.shape[0]:
+            i, d_min = self.closest_pair()
+            hits = (nn[pos:] > d_min).nonzero()
+            if hits.numel() == 0:
+                break
+            k = pos + int(hits[0])
+            self.replace(i, c[k])
+            replaced += 1
+            pos = k + 1
+            if pos == c.shape[0]:
+                break
+            col = torch.cdist(c[pos:], c[k].view(1, -1),
+                              compute_mode="use_mm_for_euclid_dist").squeeze(1).clamp_min_(0)
+            d[pos:, i] = col
+            sub_nn, sub_idx = nn[pos:], nn_idx[pos:]
+            lost = (sub_idx == i).nonzero().squeeze(1)
+            better = col < sub_nn
+            sub_nn = torch.where(better, col, sub_nn)
+            sub_idx = torch.where(better, torch.full_like(sub_idx, i), sub_idx)
+            if lost.numel():
+                sub_nn[lost], sub_idx[lost] = d[pos:][lost].min(dim=1)
+            nn[pos:], nn_idx[pos:] = sub_nn, sub_idx
+        return replaced
+
+
+def sequential_coreset(batches, recipe, device=None, chunk=SEQ_CHUNK):
     """Sequential coreset building (arXiv 2501.09579 §IV), the seam both fit
     paths feed: per-batch patch-feature tensors in, bank + finalized meta out —
     no loader, extractor, tile or dataset awareness. Fill phase appends patches
@@ -208,12 +273,16 @@ def sequential_coreset(batches, recipe, device=None):
     GPU-dependent pool cap). The dense fp32 pairwise matrix (|M|² — why
     coreset_size is an absolute cap) is built once at fill, the replaced row
     recomputed with one GEMV and rescanned; passes repeat until a
-    zero-replacement epoch, capped at recipe["coreset_epochs"]. Returns the
+    zero-replacement epoch, capped at recipe["coreset_epochs"]. The replace
+    phase evaluates `chunk` patches per GEMM (ticket 06): same decisions in
+    the same order as one patch at a time, a host sync only per replacement;
+    `chunk` is a speed/memory knob, not part of the recipe. Returns the
     recipe as given plus the post-fit counters (bank_patches, patches_seen,
     replacements, epochs_run — deliberately not the FPS pool-counter names)."""
     device = device or DEVICE
     size = max(1, int(recipe["coreset_size"]))
-    bank, filled, seen, replacements, epochs = None, 0, 0, 0, 0
+    chunk = max(1, int(chunk))
+    bank, state, filled, seen, replacements, epochs = None, None, 0, 0, 0, 0
     n_epochs = max(1, int(recipe["coreset_epochs"]))
     # progress-bar total only: a list is summed up front; a lazy stream may
     # publish patches_per_epoch after its first batch; from epoch 2 on, the
@@ -228,33 +297,24 @@ def sequential_coreset(batches, recipe, device=None):
             if bar.total is None and getattr(batches, "patches_per_epoch", None):
                 bar.total = batches.patches_per_epoch
                 bar.refresh()
-            bar.set_postfix(filled=min(filled, size), replaced=replaced, refresh=False)
-            for p in batch.to(device=device, dtype=torch.float32):
-                bar.update(1)  # per patch: tqdm throttles redraws (mininterval), cost is negligible
-                seen += 1
-                if filled < size:
-                    if bank is None:
-                        bank = torch.empty(size, p.shape[0], device=device)
-                    bank[filled] = p
-                    filled += 1
-                    if filled == size:
-                        dist = torch.cdist(bank, bank)
-                        dist.fill_diagonal_(float("inf"))
-                        a2 = _row_sq_norms(bank)
-                        pair = None
-                    continue
-                if pair is None:  # dist only changes on a replacement: rescan only then
-                    flat = int(dist.argmin())
-                    pair = (flat // size, float(dist.view(-1)[flat]))
-                i, d_min = pair
-                if float(chunked_cdist_min(p.view(1, -1), bank)) > d_min:
-                    bank[i] = p
-                    a2[i] = (p * p).sum()
-                    dist[i] = _sq_dist_to_point(bank, a2, p).clamp_min_(0).sqrt_()
-                    dist[:, i] = dist[i]
-                    dist[i, i] = float("inf")
-                    pair = None
-                    replaced += 1
+            batch = batch.to(device=device, dtype=torch.float32)
+            start = 0
+            if filled < size:
+                if bank is None:
+                    bank = torch.empty(size, batch.shape[1], device=device)
+                start = min(size - filled, batch.shape[0])
+                bank[filled:filled + start] = batch[:start]
+                filled += start
+                seen += start
+                bar.update(start)
+                if filled == size:
+                    state = _SeqState(bank)
+            for s in range(start, batch.shape[0], chunk):
+                c = batch[s:s + chunk]
+                replaced += state.replace_chunk(c)
+                seen += c.shape[0]
+                bar.update(c.shape[0])
+                bar.set_postfix(filled=min(filled, size), replaced=replaced, refresh=False)
         bar.close()
         total = total or bar.n
         replacements += replaced

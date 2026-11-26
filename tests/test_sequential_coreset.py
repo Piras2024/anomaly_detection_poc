@@ -137,3 +137,74 @@ def test_epoch_cap_truncates_before_early_stop():
 def test_recipe_missing_coreset_size_fails_loudly():
     with raises(KeyError, match="coreset_size"):
         sequential_coreset(stream(0.0, 1.0), {"coreset_epochs": 1}, device=CPU)
+
+
+def test_new_point_becomes_nearest_neighbor_of_a_later_patch_in_the_same_batch():
+    # One batch: fill [0, 1, 5]; 10.0 (distance 5 > 1) replaces index 0 ->
+    # [10, 1, 5], closest pair (1, 5) at 4.0. Patch 9.5 is 0.5 from the new
+    # point 10: no replacement. Against the pre-replacement bank it would be
+    # 4.5 away (> 4) — a decision on stale distances would replace.
+    for chunk in (1, 2, 4096):
+        batches = stream(0.0, 1.0, 5.0, 10.0, 9.5, rows_per_batch=5)
+        bank, meta = sequential_coreset(batches, recipe(size=3, epochs=1), device=CPU,
+                                        chunk=chunk)
+        assert_bank(bank, [1.0, 5.0, 10.0])
+        assert meta["replacements"] == 1 and meta["patches_seen"] == 5
+
+
+def test_evicted_point_stops_being_a_later_patchs_nearest_neighbor():
+    # One batch: fill [0, 0.1, 3], closest pair (0, 0.1) at 0.1 -> index 0.
+    # 6.0 (distance 3 > 0.1) replaces index 0 -> [6, 0.1, 3], closest pair
+    # (0.1, 3) at 2.9 -> index 1. Patch -2.85 is 2.95 from the bank (its old
+    # nearest neighbor 0 is gone): 2.95 > 2.9 replaces index 1 -> [6, -2.85, 3].
+    # Against the evicted point it would be 2.85 away (< 2.9): no replacement.
+    for chunk in (1, 2, 4096):
+        batches = stream(0.0, 0.1, 3.0, 6.0, -2.85, rows_per_batch=5)
+        bank, meta = sequential_coreset(batches, recipe(size=3, epochs=1), device=CPU,
+                                        chunk=chunk)
+        assert_bank(bank, [-2.85, 3.0, 6.0])
+        assert meta["replacements"] == 2 and meta["patches_seen"] == 5
+
+
+def oracle(x, size, epochs):
+    """Independent fp64 reference of the paper's rule, one patch at a time,
+    recomputing every distance from scratch: fill with the first `size` rows,
+    then replace the lower-index member of the closest pair whenever a patch
+    is strictly farther from the bank than that pair; epochs until one
+    makes no replacement, capped."""
+    x = x.double()
+    bank = x[:size].clone()
+    if x.shape[0] <= size:
+        return bank, 0, 1
+    total, run = 0, 0
+    for e in range(epochs):
+        run += 1
+        replaced = 0
+        for p in (x[size:] if e == 0 else x):
+            d = torch.cdist(bank, bank)
+            d.fill_diagonal_(float("inf"))
+            flat = int(d.argmin())
+            if (bank - p).norm(dim=1).min() > d.view(-1)[flat]:
+                bank[flat // size] = p
+                replaced += 1
+        total += replaced
+        if replaced == 0:
+            break
+    return bank, total, run
+
+
+def test_matches_fp64_oracle_on_random_streams_with_misaligned_chunks():
+    # Batch (37) and chunk (5) boundaries do not line up with each other or
+    # with the fill size (16), so replacements land mid-chunk, at chunk ends
+    # and across batches; several epochs replay the stream.
+    for seed in (0, 1, 2):
+        g = torch.Generator().manual_seed(seed)
+        centers = torch.randn(6, 8, generator=g)
+        x = centers[torch.randint(0, 6, (300,), generator=g)] + 0.3 * torch.randn(300, 8, generator=g)
+        want_bank, want_reps, want_run = oracle(x, size=16, epochs=4)
+        assert want_reps > 0 and want_run >= 2  # the stream exercises the replace phase
+        bank, meta = sequential_coreset(list(x.split(37)), recipe(size=16, epochs=4),
+                                        device=CPU, chunk=5)
+        assert torch.equal(bank.double(), want_bank), f"seed {seed}"
+        assert meta["replacements"] == want_reps and meta["epochs_run"] == want_run
+        assert meta["patches_seen"] == 16 + (want_run * 300 - 16)
