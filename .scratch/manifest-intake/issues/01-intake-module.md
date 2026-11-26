@@ -35,18 +35,18 @@ image, and the assert holds; with no rects passed, rows pass through untouched.
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** claimed
 
-- [ ] `intake.py` with `load_manifest(root)`: sentinel-preserving read, `in_poc` re-parsed
+- [x] `intake.py` with `load_manifest(root)`: sentinel-preserving read, `in_poc` re-parsed
       to real booleans, missing required columns raise at load naming them
-- [ ] `split_rows(manifest, condition, crop_rects=None)` → dict keyed
+- [x] `split_rows(manifest, condition, crop_rects=None)` → dict keyed
       `train/val/test/gray`, transcribed selection, returned rows are copies
-- [ ] Fallback: rects passed → unmeasured rows get the condition's fixed rect; warning
+- [x] Fallback: rects passed → unmeasured rows get the condition's fixed rect; warning
       (dedicated category) lists affected rel_paths per condition; assert: no NaN
       `crop_w` remains; `crop_rects=None` → untouched passthrough
-- [ ] `tests/test_manifest_intake.py`: synthetic CSV in a temp dir, both boolean
+- [x] `tests/test_manifest_intake.py`: synthetic CSV in a temp dir, both boolean
       encodings, all cases above, black-box through the two public functions only
-- [ ] Full suite green via the direct command (see Comments); red phase verified first
+- [x] Full suite green via the direct command (see Comments); red phase verified first
 
 ## Comments
 
@@ -64,3 +64,26 @@ image, and the assert holds; with no rects passed, rows pass through untouched.
   (`just` crashes in this sandbox — DBus transient-scope; no network — pytest is not
   pip-installable). Tests are written in canonical pytest style and collected by
   `tests/mini_pytest.py`.
+- Resolution (2026-11-26, mi/01-intake-module): built exactly the checkboxes.
+  `intake.py` (worktree root, flat module): `REQUIRED_COLUMNS` owned by the module
+  (writers untouched); `load_manifest` = `keep_default_na=False` read +
+  `in_poc.astype(str).str.lower() == "true"` re-parse + `ValueError` naming all missing
+  columns; `split_rows` = verbatim transcription of runner.py:221–225 (dict keyed
+  train/val/test/gray, `.copy()` per bucket) with the fallback block from
+  runner.py:296–304 (fill x/y/w only when rect exists and mode=="fixed", then
+  `assert not df.crop_w.isna().any()` per bucket, same message); `crop_rects=None` →
+  untouched passthrough (no fill/warning/assert). Warning: `FallbackCropWarning(UserWarning)`,
+  one per call, message `condition '<cond>': N image(s) scored on the condition-fixed
+  fallback crop: <rel_paths>` (deduped, stable order). Tests:
+  `tests/test_manifest_intake.py`, 6 tests over a synthetic CSV in a temp dir
+  (both "True"/"False" encodings on disk, all four buckets, frame-clipped exclusion,
+  cross-condition + QA-excluded non-leak, missing-column raise, fallback fill + warning
+  + assert, None-rects passthrough, copy-safety), black-box through the two public
+  functions. Suite: baseline 36 passed / 0 failed; red phase verified with intake.py
+  absent (all 6 new tests unreachable, `ModuleNotFoundError: No module named 'intake'`,
+  exit 1); final 42 passed / 0 failed, exit 0; `import runner, intake` clean via the
+  conda python. Deviation (fixture-level only, no API change): the test fixture
+  reproduces the framing-augmented dtype shape (frame_clipped → bool, crop columns →
+  float/NaN via to_numeric) after load_manifest, because `split_rows`' documented input
+  is framing.ensure's output and `keep_default_na=False` alone leaves empty crop cells
+  as `""` strings (never NaN) — verified empirically; intake's own contract is unchanged.
