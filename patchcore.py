@@ -12,9 +12,9 @@ Grayscale input is replicated to 3 ImageNet-normalized channels (data are
 canonical bolt-hole orientation first (framing.load_aligned; same prep-time
 rule as crop/resize). Every bank carries its bank recipe — the prep-time rule
 its data was prepared under plus its fit parameters (backbone, layers, tiling,
-rotation, geometry, crop, tile pad, framing pipeline version, coreset ratio,
-pool seed, pool caps) — stored as the bank meta alongside the post-fit
-counters; `load_bank(expected_recipe=...)`
+rotation, geometry, crop, tile pad, framing pipeline version, coreset mode,
+coreset size + epoch cap or ratio, pool seed, pool caps) — stored as the bank
+meta alongside the post-fit counters; `load_bank(expected_recipe=...)`
 completeness-checks the saved recipe and compares it field by field, so a bank
 can never be scored with mismatched prep or fit knobs.
 
@@ -44,6 +44,7 @@ MEAN = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
 STD = torch.tensor([0.229, 0.224, 0.225]).view(3, 1, 1)
 
 POOL_MAX_GPU, POOL_MAX_CPU = 500_000, 100_000
+CORESET_MODE, CORESET_SIZE, CORESET_EPOCHS = "fps", 4096, 5
 
 
 def set_seed(seed=42):
@@ -267,25 +268,36 @@ def finalize_pool(pool_feats, recipe, pool_budget, device=None):
 RECIPE_KEYS = frozenset({
     "backbone", "layers", "tiling", "rotation", "input_size", "tile_size", "tile_stride",
     "crop_mode", "crop_margin_px", "crop_side", "tile_pad_px", "pipeline_version",
+    "coreset_mode", "coreset_size", "coreset_epochs",
     "coreset_ratio", "pool_seed", "pool_max_gpu", "pool_max_cpu", "vram_fraction",
 })
 
 
 def bank_recipe(backbone, layers, tiling, rotation, input_size=None, tile_size=None,
                 tile_stride=None, crop_mode=None, crop_margin_px=None, crop_side=None,
-                tile_pad_px=None, pipeline_version=None, coreset_ratio=0.1, pool_seed=0,
-                pool_max_gpu=POOL_MAX_GPU, pool_max_cpu=POOL_MAX_CPU, vram_fraction=0.45):
+                tile_pad_px=None, pipeline_version=None, coreset_mode=CORESET_MODE,
+                coreset_size=CORESET_SIZE, coreset_epochs=CORESET_EPOCHS, coreset_ratio=0.1,
+                pool_seed=0, pool_max_gpu=POOL_MAX_GPU, pool_max_cpu=POOL_MAX_CPU,
+                vram_fraction=0.45):
     """Build the bank recipe: the complete identity of a memory bank.
 
     One flat dict holding the prep-time rule the training data was prepared
     under (backbone, layers, tiling, rotation, geometry — input size for
     global entries, tile size + stride for tiled ones — crop mode + crop
     margin + resolved crop side at fit time, tile pad for tiled entries,
-    framing pipeline version) plus the fit parameters (coreset ratio, pool
-    seed, GPU/CPU pool caps, VRAM fraction). Every value is explicit; only the framing
-    pipeline version defaults, from framing.PIPELINE_VERSION. crop_side is
-    None when the entry uses content-mode or no crop; tiled entries carry
-    rotation=False (no rotation-registered scoring)."""
+    framing pipeline version) plus the fit parameters (coreset mode; absolute
+    coreset size + epoch cap for sequential fits; coreset ratio, pool seed,
+    GPU/CPU pool caps and VRAM fraction for the FPS pool path). Every value is
+    explicit; keys that do not apply to the coreset mode are stored as null,
+    never dropped, so one schema serves both modes and the completeness check
+    keeps treating null as a legitimate value (sequential banks null the pool
+    knobs, FPS banks null size + epochs — two banks with the same recipe stay
+    interchangeable and a sequential bank can never be silently loaded where
+    an FPS bank was expected). Only the framing pipeline version defaults,
+    from framing.PIPELINE_VERSION. crop_side is None when the entry uses
+    content-mode or no crop; tiled entries carry rotation=False (no
+    rotation-registered scoring)."""
+    fps = coreset_mode == "fps"
     return {
         "backbone": backbone,
         "layers": list(layers),
@@ -299,11 +311,14 @@ def bank_recipe(backbone, layers, tiling, rotation, input_size=None, tile_size=N
         "crop_side": crop_side,
         "tile_pad_px": tile_pad_px,
         "pipeline_version": PIPELINE_VERSION if pipeline_version is None else pipeline_version,
-        "coreset_ratio": coreset_ratio,
-        "pool_seed": pool_seed,
-        "pool_max_gpu": pool_max_gpu,
-        "pool_max_cpu": pool_max_cpu,
-        "vram_fraction": vram_fraction,
+        "coreset_mode": coreset_mode,
+        "coreset_size": None if fps else coreset_size,
+        "coreset_epochs": None if fps else coreset_epochs,
+        "coreset_ratio": coreset_ratio if fps else None,
+        "pool_seed": pool_seed if fps else None,
+        "pool_max_gpu": pool_max_gpu if fps else None,
+        "pool_max_cpu": pool_max_cpu if fps else None,
+        "vram_fraction": vram_fraction if fps else None,
     }
 
 
