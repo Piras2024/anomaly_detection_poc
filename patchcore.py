@@ -222,9 +222,9 @@ def sequential_coreset(batches, recipe, device=None):
         bar = tqdm(total=total, desc=f"seq coreset {epochs}/{n_epochs}", unit="patch",
                    unit_scale=True, leave=False)
         for batch in batches:
-            bar.update(len(batch))
             bar.set_postfix(filled=min(filled, size), replaced=replaced, refresh=False)
             for p in batch.to(device=device, dtype=torch.float32):
+                bar.update(1)  # per patch: tqdm throttles redraws (mininterval), cost is negligible
                 seen += 1
                 if filled < size:
                     if bank is None:
