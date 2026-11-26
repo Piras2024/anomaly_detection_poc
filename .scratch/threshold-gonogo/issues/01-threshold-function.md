@@ -20,15 +20,15 @@ rules; k < 1 raises; unknown rule raises; the return is unrounded.
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] `threshold(val_scores, fpr_target, rule="quantile")` in `evaluation.py`, returning
+- [x] `threshold(val_scores, fpr_target, rule="quantile")` in `evaluation.py`, returning
       the unrounded threshold as a float
-- [ ] rule="quantile" is bit-identical to today's `float(np.quantile(val_scores, 1 - fpr_target))`
-- [ ] rule="rank" returns the k-th highest score with k = floor(fpr_target · n); k < 1 raises
-- [ ] Empty input raises under both rules; unknown rule raises
-- [ ] tests/test_threshold.py: all cases above, synthetic arrays, CPU
-- [ ] Full suite green via the direct command (see Comments)
+- [x] rule="quantile" is bit-identical to today's `float(np.quantile(val_scores, 1 - fpr_target))`
+- [x] rule="rank" returns the k-th highest score with k = floor(fpr_target · n); k < 1 raises
+- [x] Empty input raises under both rules; unknown rule raises
+- [x] tests/test_threshold.py: all cases above, synthetic arrays, CPU
+- [x] Full suite green via the direct command (see Comments)
 
 ## Comments
 
@@ -45,3 +45,19 @@ rules; k < 1 raises; unknown rule raises; the return is unrounded.
   `/home/matteopiras/miniconda3/envs/anomaly-poc/bin/python tests/mini_pytest.py tests`
   (`just` crashes in this sandbox — DBus transient-scope; pytest is not pip-installable).
   Tests are written in canonical pytest style and collected by tests/mini_pytest.py.
+
+## Answer
+
+Implemented on `tg/01-threshold-function` (`2a1439a`, merged the go/no-go tip `cdaff80`
+in as `d719e37`), merged to `threshold-gonogo` (merge commit; suite green there:
+56 passed, 0 failed).
+
+- `evaluation.threshold(val_scores, fpr_target, rule="quantile")`: quantile rule is the
+  same `np.quantile(val, 1 - fpr_target)` call as before, bit-identical; rank rule sorts
+  ascending and returns the k-th highest (`np.sort(val)[n - k]`, `k = floor(fpr · n)`).
+- Returns an unrounded float. Raises `ValueError` on: empty input (both rules — names the
+  silent-NaN failure), rank with k < 1 (reports k, n and fpr_target, says the rule rejects
+  nothing), unknown rule (names the valid rules).
+- `tests/test_threshold.py`: 6 tests — hand-computed quantile on a known array, exact
+  k-th-highest + k/n arithmetic for rank, empty-input raises for both rules, k < 1 raises,
+  unknown rule raises, unrounded return. All red-first per TDD.
