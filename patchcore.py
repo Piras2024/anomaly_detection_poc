@@ -144,7 +144,7 @@ def chunked_cdist_min(a, b, chunk=4096):
     return torch.stack(mins).min(dim=0).values
 
 
-def pool_cap(feat_dim, pool_max, device=None):
+def pool_cap(feat_dim, pool_max, device=None, vram_fraction=0.45):
     """Effective pool size: deterministic GPU memory guard.
 
     Uses a fixed fraction of *total* device memory instead of free memory, so
@@ -158,13 +158,24 @@ def pool_cap(feat_dim, pool_max, device=None):
     if device.type != "cuda":
         return pool_max
     total_b = torch.cuda.get_device_properties(device).total_memory
-    cap = int((total_b * 0.45) // (4 * max(1, feat_dim)))
+    cap = int((total_b * vram_fraction) // (4 * max(1, feat_dim)))
     return max(4096, min(pool_max, cap))
 
 
 def _sq_dist_to_point(pool, a2, p):
     """Squared euclidean distance of every pool row from point `p` (one GEMV)."""
     return a2 - 2.0 * (pool @ p) + (p * p).sum()
+
+
+def _row_sq_norms(pool, chunk=16384):
+    """Row-wise squared norms, chunked so the temporary is chunk*D bytes
+    (one pool-sized copy at chunk rows) instead of a second full pool copy
+    from `pool * pool` — the OOM at pool_max_gpu=1e6 x D=1536."""
+    a2 = torch.empty(pool.shape[0], device=pool.device, dtype=pool.dtype)
+    for i in range(0, pool.shape[0], chunk):
+        c = pool[i:i + chunk]
+        a2[i:i + chunk] = (c * c).sum(1)
+    return a2
 
 
 def greedy_coreset(pool, ratio=0.1):
@@ -174,7 +185,7 @@ def greedy_coreset(pool, ratio=0.1):
     min-updates pick the same points) against one point at a time via GEMV,
     instead of chunked cdist — same result, far fewer kernel launches."""
     n_sel = max(1, int(pool.shape[0] * ratio))
-    a2 = (pool * pool).sum(1)
+    a2 = _row_sq_norms(pool)
     start = int(_sq_dist_to_point(pool, a2, pool.mean(0)).argmax())
     sel = [start]
     d2 = _sq_dist_to_point(pool, a2, pool[start])
@@ -204,14 +215,14 @@ def finalize_pool(pool_feats, recipe, pool_budget, device=None):
 RECIPE_KEYS = frozenset({
     "backbone", "layers", "tiling", "rotation", "input_size", "tile_size", "tile_stride",
     "crop_mode", "crop_margin_px", "crop_side", "tile_pad_px", "pipeline_version",
-    "coreset_ratio", "pool_seed", "pool_max_gpu", "pool_max_cpu",
+    "coreset_ratio", "pool_seed", "pool_max_gpu", "pool_max_cpu", "vram_fraction",
 })
 
 
 def bank_recipe(backbone, layers, tiling, rotation, input_size=None, tile_size=None,
                 tile_stride=None, crop_mode=None, crop_margin_px=None, crop_side=None,
                 tile_pad_px=None, pipeline_version=None, coreset_ratio=0.1, pool_seed=0,
-                pool_max_gpu=POOL_MAX_GPU, pool_max_cpu=POOL_MAX_CPU):
+                pool_max_gpu=POOL_MAX_GPU, pool_max_cpu=POOL_MAX_CPU, vram_fraction=0.45):
     """Build the bank recipe: the complete identity of a memory bank.
 
     One flat dict holding the prep-time rule the training data was prepared
@@ -219,7 +230,7 @@ def bank_recipe(backbone, layers, tiling, rotation, input_size=None, tile_size=N
     global entries, tile size + stride for tiled ones — crop mode + crop
     margin + resolved crop side at fit time, tile pad for tiled entries,
     framing pipeline version) plus the fit parameters (coreset ratio, pool
-    seed, GPU/CPU pool caps). Every value is explicit; only the framing
+    seed, GPU/CPU pool caps, VRAM fraction). Every value is explicit; only the framing
     pipeline version defaults, from framing.PIPELINE_VERSION. crop_side is
     None when the entry uses content-mode or no crop; tiled entries carry
     rotation=False (no rotation-registered scoring)."""
@@ -240,6 +251,7 @@ def bank_recipe(backbone, layers, tiling, rotation, input_size=None, tile_size=N
         "pool_seed": pool_seed,
         "pool_max_gpu": pool_max_gpu,
         "pool_max_cpu": pool_max_cpu,
+        "vram_fraction": vram_fraction,
     }
 
 
@@ -266,7 +278,7 @@ class MemoryBank:
             B, D, h, w = f.shape
             f = f.permute(0, 2, 3, 1).reshape(B, h * w, D).cpu().numpy()
             if pool_eff is None:
-                pool_eff = pool_cap(D, pool_max, self.device)
+                pool_eff = pool_cap(D, pool_max, self.device, recipe["vram_fraction"])
             k = max(1, min(h * w, pool_eff // max(1, len(loader.dataset))))
             for j in range(B):
                 idx = rng.choice(h * w, size=min(k, h * w), replace=False)

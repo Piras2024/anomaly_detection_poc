@@ -28,6 +28,7 @@ CHANGED = {
     "pool_seed": 7,
     "pool_max_gpu": 123,
     "pool_max_cpu": 456,
+    "vram_fraction": 0.6,
 }
 
 

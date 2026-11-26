@@ -82,6 +82,7 @@ class PocConfig:
     contact_sheet_n: int = 50      # heatmap contact sheet size (study: ~50 sampled scraps)
     pool_max_gpu: int = 500_000    # patch-pool RAM guards
     pool_max_cpu: int = 100_000
+    vram_fraction: float = 0.45    # GPU pool guard: fraction of total VRAM for the pool
 
 
 def find_root():
@@ -248,7 +249,8 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
         crop_mode=poc.crop_mode, crop_margin_px=poc.crop_margin_px, crop_side=crop_side,
         tile_pad_px=poc.tile_pad_px if tiling else None,
         coreset_ratio=poc.coreset_ratio, pool_seed=0,
-        pool_max_gpu=poc.pool_max_gpu, pool_max_cpu=poc.pool_max_cpu)
+        pool_max_gpu=poc.pool_max_gpu, pool_max_cpu=poc.pool_max_cpu,
+        vram_fraction=poc.vram_fraction)
     bp = bank_path(banks_dir, condition, name, train_rows.rel_path.tolist(), recipe)
     with open(run_dir / "config.json", "w") as f:
         json.dump({"condition": condition, "cfg_name": name, "config": cfg, "poc": asdict(poc),
@@ -280,7 +282,7 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
                     batch = torch.cat([make_tile_tensor(t[2]) for t in tiles[i:i + 8]]).to(DEVICE)
                     f = extractor(batch)
                     if pool_budget is None:
-                        pool_budget = pool_cap(f.shape[1], pool_max)
+                        pool_budget = pool_cap(f.shape[1], pool_max, vram_fraction=poc.vram_fraction)
                     k = max(1, min(ts * ts // 64, pool_budget // max(1, len(train_rows) * n_tiles_est)))
                     for j in range(f.shape[0]):
                         fm = f[j].permute(1, 2, 0).reshape(-1, f.shape[1])

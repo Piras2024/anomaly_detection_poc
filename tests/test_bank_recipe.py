@@ -56,17 +56,18 @@ def test_recipe_builder_explicit_values_round_trip():
     r = bank_recipe(backbone="resnet50", layers=("layer2",), tiling=True, rotation=False,
                     tile_size=256, tile_stride=128, tile_pad_px=100, crop_mode="fixed",
                     crop_margin_px=220, crop_side=900, pipeline_version=7,
-                    coreset_ratio=0.25, pool_seed=9, pool_max_gpu=1, pool_max_cpu=2)
+                    coreset_ratio=0.25, pool_seed=9, pool_max_gpu=1, pool_max_cpu=2,
+                    vram_fraction=0.6)
     assert r == {"backbone": "resnet50", "layers": ["layer2"], "tiling": True,
                  "rotation": False, "input_size": None, "tile_size": 256, "tile_stride": 128,
                  "crop_mode": "fixed", "crop_margin_px": 220, "crop_side": 900,
                  "tile_pad_px": 100, "pipeline_version": 7, "coreset_ratio": 0.25,
-                 "pool_seed": 9, "pool_max_gpu": 1, "pool_max_cpu": 2}
+                 "pool_seed": 9, "pool_max_gpu": 1, "pool_max_cpu": 2, "vram_fraction": 0.6}
 
 
 def test_recipe_builder_exports_key_set():
     assert isinstance(RECIPE_KEYS, frozenset)
-    assert len(RECIPE_KEYS) == 16
+    assert len(RECIPE_KEYS) == 17
     assert set(bank_recipe(backbone="b", layers=[], tiling=False, rotation=False)) == RECIPE_KEYS
 
 

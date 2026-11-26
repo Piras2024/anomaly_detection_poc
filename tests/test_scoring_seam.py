@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Scoring-seam tests: CPU only, fake input-dependent extractor, tiny synthetic bank.
+"""Scoring-seam tests: device-agnostic, fake input-dependent extractor, tiny synthetic bank.
 
 Black-box through the one scoring seam, score_rows(rows, root, extractor,
 bank, cfg, poc) -> records: record shape per mode, the unified warmup rule
 (NaN latency on the first record of EVERY call, both modes), global map
 smoothing honoring sigma (a sigma=0 run as the oracle) and the tiled canvas
 max-aggregation + top-k mean image score (non-overlapping and overlapping
-tiles). No GPU, no dataset tree, no inspection of internal helpers."""
+tiles). The synthetic bank lives on patchcore.DEVICE — where the seam always
+scores — so the suite runs identically on CPU-only and GPU machines. No
+dataset tree, no real backbone, no inspection of internal helpers."""
 import tempfile
 from pathlib import Path
 
@@ -15,11 +17,10 @@ import pandas as pd
 import torch
 from scipy import ndimage
 
-from patchcore import MEAN, STD, MemoryBank
+from patchcore import DEVICE, MEAN, STD, MemoryBank
 from scoring import score_rows
 from seam_testkit import BlockMeanExtractor, write_lr_png
 
-CPU = torch.device("cpu")
 TOL = 1e-4
 
 
@@ -47,8 +48,8 @@ D_MIXED = abs(norm_gray(127.5) - norm_gray(128.0))
 
 
 def one_patch_bank():
-    bank = MemoryBank(device=CPU)
-    bank.bank = torch.tensor([[norm_gray(128.0)]], dtype=torch.float32)
+    bank = MemoryBank(device=DEVICE)
+    bank.bank = torch.tensor([[norm_gray(128.0)]], dtype=torch.float32, device=DEVICE)
     bank.meta = {"fake": True}
     return bank
 
