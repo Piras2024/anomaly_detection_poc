@@ -24,7 +24,7 @@
 
 **Blocked by:** 01 (intake module).
 
-**Status:** claimed
+**Status:** resolved
 
 - [ ] Runner: one `split_rows` call replaces the four filter lines; the defensive
       fallback block is deleted; crop=False clearing stays a runner concern; the tiled
