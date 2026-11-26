@@ -90,3 +90,8 @@
   - Deviations: none. One placement nuance, semantically identical to the deleted
     block: the crop=False clearing loops over `buckets.values()` (train, val, test,
     gray — same four frames, same order) instead of the deleted locals.
+- Review fix (2026-11-26, mi/03-review-fixes): `split_rows`'s FallbackCropWarning now
+  names only the unmeasured rows of the scored buckets (val/test/gray) — train rows are
+  fit on, never scored — and says they "will be scored" on the condition-fixed fallback
+  crop; fill and the NaN assert still cover every bucket, so the runner's `buckets[bucket]`
+  scoring loops see identical rows and the same NaN-free guarantee.

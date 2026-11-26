@@ -14,8 +14,10 @@ exactly — training-good excluding frame-clipped images, validation-good,
 scraps and the gray zone, all restricted to the condition's in-POC rows.
 Returned rows are copies, safe to mutate downstream. When crop rects are
 passed, unmeasured rows (crop_w NaN) receive the condition-fixed rectangle
-(mode "fixed" only) with a FallbackCropWarning naming every affected image by
-rel_path, and the defensive assert guarantees no NaN crop_w survives; with
+(mode "fixed" only) in every bucket — the defensive assert guarantees no NaN
+crop_w survives — and a FallbackCropWarning names, by rel_path and per
+condition, exactly the affected images that will be scored on the fallback
+(the scored buckets val/test/gray; train rows are fit on, never scored); with
 crop_rects=None rows pass through untouched.
 
 Read-side only: the two manifest writers stay frozen and keep their own
@@ -33,8 +35,8 @@ CROP_COLS = ["crop_x", "crop_y", "crop_w"]
 
 
 class FallbackCropWarning(UserWarning):
-    """An image was scored on the condition-fixed fallback crop instead of its
-    own measured rectangle."""
+    """An image will be scored on the condition-fixed fallback crop instead of
+    its own measured rectangle."""
 
 
 def load_manifest(root):
@@ -55,7 +57,9 @@ def split_rows(manifest, condition, crop_rects=None):
     runner: same rows in, same buckets out. manifest is the framing-augmented
     one (framing.ensure output). Returns {"train", "val", "test", "gray"}
     DataFrames of copies. With crop_rects, unmeasured rows get the
-    condition-fixed rect and a FallbackCropWarning names them; with
+    condition-fixed rect in every bucket (the assert guarantees no NaN
+    survives) and a FallbackCropWarning names the unmeasured rows of the
+    scored buckets val/test/gray — train is fit on, never scored; with
     crop_rects=None rows pass through untouched."""
     sub = manifest[(manifest.condition == condition) & manifest.in_poc].copy()
     buckets = {
@@ -66,16 +70,18 @@ def split_rows(manifest, condition, crop_rects=None):
     }
     if crop_rects is not None:
         rect = crop_rects.get(condition)
+        scored = ("val", "test", "gray")
         fallback = []
-        for df_ in buckets.values():
+        for name, df_ in buckets.items():
             unmeasured = df_.crop_w.isna()
             if rect is not None and rect["mode"] == "fixed":
                 df_.loc[unmeasured, CROP_COLS] = [rect["x"], rect["y"], rect["w"]]
-                fallback.extend(df_.loc[unmeasured, "rel_path"])
+                if name in scored:
+                    fallback.extend(df_.loc[unmeasured, "rel_path"])
             assert not df_.crop_w.isna().any(), "missing crop rects — rerun framing.ensure"
         if fallback:
             named = list(dict.fromkeys(fallback))
-            warnings.warn(f"condition '{condition}': {len(named)} image(s) scored on the "
-                          f"condition-fixed fallback crop: {', '.join(named)}",
+            warnings.warn(f"condition '{condition}': {len(named)} image(s) will be scored on "
+                          f"the condition-fixed fallback crop: {', '.join(named)}",
                           FallbackCropWarning, stacklevel=2)
     return buckets

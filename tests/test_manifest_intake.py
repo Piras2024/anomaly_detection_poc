@@ -82,7 +82,7 @@ def test_bucket_membership_exact_including_frame_clipped_exclusion():
             man_row("good_val.png", split="val"),
             man_row("good_val_clipped.png", split="val", frame_clipped="True"),
             man_row("scrap.png", subset="scrap", split="test"),
-            man_row("gray.png", subset="borderline", split="gray"),
+            man_row("gray.png", subset="dubbio", split="gray"),
             man_row("qa_excluded.png", in_poc="False"),
             man_row("other_cond.png", condition="non_forate")]
     with tempfile.TemporaryDirectory() as d:
@@ -129,6 +129,45 @@ def test_fallback_fills_unmeasured_row_from_condition_rect_and_warns():
     assert issubclass(intake.FallbackCropWarning, UserWarning)
     assert "unmeasured.png" in str(caught[0].message)  # the warning names the image
     assert "forate" in str(caught[0].message)  # labeled per condition
+    assert "will be scored on the condition-fixed fallback crop" in str(caught[0].message)
+
+
+def test_fallback_warning_names_scored_rows_not_train_rows():
+    rows = [man_row("unmeasured_train.png"),
+            man_row("unmeasured_val.png", split="val"),
+            man_row("unmeasured_test.png", subset="scrap", split="test"),
+            man_row("unmeasured_gray.png", subset="dubbio", split="gray"),
+            man_row("measured_test.png", subset="scrap", split="test", crop=(100, 200, 512))]
+    with tempfile.TemporaryDirectory() as d:
+        write_manifest(d, rows)
+        man = load_augmented(d)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            buckets = intake.split_rows(man, "forate", crop_rects={"forate": dict(RECT)})
+    assert len(caught) == 1
+    assert caught[0].category is intake.FallbackCropWarning
+    message = str(caught[0].message)
+    assert "unmeasured_val.png" in message  # scored buckets: named
+    assert "unmeasured_test.png" in message
+    assert "unmeasured_gray.png" in message
+    assert "unmeasured_train.png" not in message  # train is fit on, never scored
+    train_rows = buckets["train"].set_index("rel_path")
+    assert train_rows.loc["unmeasured_train.png", "crop_w"] == RECT["w"]  # fill still covers train
+    for b in buckets.values():
+        assert not b.crop_w.isna().any()  # the defensive assert keeps covering every bucket
+
+
+def test_fallback_warning_silent_when_only_train_rows_unmeasured():
+    with tempfile.TemporaryDirectory() as d:
+        write_manifest(d, [man_row("unmeasured_train.png"),
+                           man_row("measured_val.png", split="val", crop=(1, 2, 3))])
+        man = load_augmented(d)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            buckets = intake.split_rows(man, "forate", crop_rects={"forate": dict(RECT)})
+    assert not caught  # nothing scored on the fallback: no warning
+    train_rows = buckets["train"].set_index("rel_path")
+    assert train_rows.loc["unmeasured_train.png", "crop_w"] == RECT["w"]  # fill unchanged
 
 
 def test_no_rects_rows_pass_through_untouched():
