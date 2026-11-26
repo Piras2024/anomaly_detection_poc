@@ -21,7 +21,7 @@ ticket.
 
 **Blocked by:** 02 (recipe schema growth), 03 (global fit dispatch).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] The three study constants exist with the canonical defaults beside the
       existing ratio/pool-guard constants
@@ -36,3 +36,28 @@ ticket.
 - [ ] Experiment-design validation untouched; design entries stay prep-only
 - [ ] CPU-only tests in the runner-artifact style (fake extractor, tiny
       synthetic images, no dataset tree, no GPU)
+
+## Answer
+
+`PocConfig` grows the three study constants beside the ratio/pool guards
+(`coreset_mode="fps"`, `coreset_size=4096`, `coreset_epochs=5`; commit 462e14b
+on sc/04-runner-wiring) and `runner.run` passes them into `bank_recipe`, so the
+bank cache key (which hashes the full recipe) changes with any of them and the
+sequential counters land in the bank meta through the ticket-03 fit dispatch.
+A new `check_coreset_mode(name, cfg, poc)` fails loudly before any fitting:
+`NotImplementedError` for a tiling entry in sequential mode (until step 2
+teaches the tiled loop to feed the builder) and `ValueError` for an unknown
+mode (which would otherwise null the pool knobs and fall through to FPS). It
+runs at the top of `run` (before the run dir or banks dir is created) and over
+every entry in `run_design` before any stamped run dir exists.
+`validate_design`/`DESIGN_KEYS` untouched — design entries stay prep-only; the
+FPS tiled loop is byte-for-byte unchanged. Sweep by passing modified
+`PocConfig`s (e.g. `PocConfig(coreset_mode="sequential", coreset_size=2048)`)
+to `run_design`; the notebook's `POC = PocConfig(...)` cell needs no change.
+Covered by tests/test_runner_coreset_mode.py (8 CPU-only runner-artifact-style
+tests: FPS defaults, default run = FPS bank, sequential global run end to end
+matching the scoring seam with builder counters and null pool keys, cache
+reuse, mode/size/epochs -> distinct bank paths, tiled+sequential raising
+before any run/banks dir via `run` and `run_design`, unknown mode rejected);
+`run_once` in test_runner_artifacts.py takes an optional `poc`/`run_name`.
+Full suite 46 passed / 0 failed (pytest and mini_pytest).
