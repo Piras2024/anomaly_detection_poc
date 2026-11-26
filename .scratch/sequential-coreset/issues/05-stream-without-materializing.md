@@ -1,6 +1,6 @@
 # 05: sequential fit holds every patch feature in RAM — stream instead
 
-**Status:** needs-triage
+**Status:** resolved
 
 **Problem:** the spec promises that a sequential fit holds only the coreset
 (plus its pairwise distance matrix) in memory (user story 7, "no patch pool
@@ -63,3 +63,28 @@ only after a replacement. One host sync per patch remains (the NN-distance
 comparison). Vectorizing it per batch is possible but changes the numeric path
 for the comparison, so it would need its own decision against the
 "paper-literal fp32" rule.
+
+## Answer
+
+Option 1 (re-extract every epoch), on branch sc/05-stream-without-materializing.
+`MemoryBank.fit` in sequential mode now hands the builder a `_FeatureStream`:
+a re-iterable object whose `__iter__` runs loader → extractor again and yields
+one (B·h·w, D) batch at a time. Host memory is O(batch + coreset + |M|² matrix)
+whatever the train-set size; the features also stay on the compute device
+instead of going through the CPU. Cost: one forward pass per builder epoch (at
+most `coreset_epochs`, early stop usually sooner). cuDNN is pinned to
+deterministic / no-benchmark for the duration of the fit and restored
+afterwards, so the passes agree bit for bit and the bank stays a pure function
+of data + recipe. `sequential_coreset` is unchanged except for the progress
+bar total: summed up front for a list, read from the stream's
+`patches_per_epoch` after its first batch (the stream has no `__len__`, so
+nothing iterates it just to count), and the first epoch's count from epoch 2
+on. Bank meta counters are unchanged in meaning.
+
+Tests (tests/test_fit_dispatch.py, CPU-only): a counting input-dependent
+extractor shows the extractor runs once per loader batch per epoch over a
+multi-epoch fit (`calls == epochs_run * len(loader)`, `epochs_run >= 2`), and
+the streaming fit produces the same bank and meta as the builder over the same
+batches held in memory. Full suite 48 passed (pytest and mini_pytest), run
+locally on CPU torch. Not yet checked on GPU: peak host RAM and fit time at
+input_size 1024/1696.

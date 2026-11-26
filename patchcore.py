@@ -215,13 +215,19 @@ def sequential_coreset(batches, recipe, device=None):
     size = max(1, int(recipe["coreset_size"]))
     bank, filled, seen, replacements, epochs = None, 0, 0, 0, 0
     n_epochs = max(1, int(recipe["coreset_epochs"]))
-    total = sum(len(b) for b in batches) if hasattr(batches, "__len__") else None
+    # progress-bar total only: a list is summed up front; a lazy stream may
+    # publish patches_per_epoch after its first batch; from epoch 2 on, the
+    # first epoch's count is known either way
+    total = sum(len(b) for b in batches) if isinstance(batches, (list, tuple)) else None
     for _ in range(n_epochs):
         epochs += 1
         replaced = 0
         bar = tqdm(total=total, desc=f"seq coreset {epochs}/{n_epochs}", unit="patch",
                    unit_scale=True, leave=False)
         for batch in batches:
+            if bar.total is None and getattr(batches, "patches_per_epoch", None):
+                bar.total = batches.patches_per_epoch
+                bar.refresh()
             bar.set_postfix(filled=min(filled, size), replaced=replaced, refresh=False)
             for p in batch.to(device=device, dtype=torch.float32):
                 bar.update(1)  # per patch: tqdm throttles redraws (mininterval), cost is negligible
@@ -250,6 +256,7 @@ def sequential_coreset(batches, recipe, device=None):
                     pair = None
                     replaced += 1
         bar.close()
+        total = total or bar.n
         replacements += replaced
         if filled < size or replaced == 0:
             break
@@ -334,6 +341,27 @@ def bank_recipe(backbone, layers, tiling, rotation, input_size=None, tile_size=N
     }
 
 
+class _FeatureStream:
+    """Re-iterable patch-feature stream for the sequential builder: every
+    iteration (one per builder epoch) runs loader -> extractor again and yields
+    (B*h*w, D) batches one at a time, so host memory stays O(batch) instead of
+    O(all patches). Deliberately no __len__ (the builder would iterate to sum
+    it); `patches_per_epoch` becomes known after the first batch, for the
+    progress bar only."""
+
+    def __init__(self, extractor, loader, device):
+        self.extractor, self.loader, self.device = extractor, loader, device
+        self.patches_per_epoch = None
+
+    def __iter__(self):
+        for x, _ in self.loader:
+            f = self.extractor(x.to(self.device))
+            B, D, h, w = f.shape
+            if self.patches_per_epoch is None:
+                self.patches_per_epoch = len(self.loader.dataset) * h * w
+            yield f.permute(0, 2, 3, 1).reshape(B * h * w, D)
+
+
 class MemoryBank:
     """Coreset-subsampled patch memory bank with k-NN image scoring."""
 
@@ -354,15 +382,21 @@ class MemoryBank:
         patch batches straight through the builder seam — no patch pool ever
         exists, so the pool seed and caps are skipped entirely and bank
         content is a deterministic function of the manifest-ordered data and
-        the recipe. The batches materialize re-iterable because the builder
-        replays the stream once per epoch."""
+        the recipe. The builder replays the stream once per epoch, so each
+        epoch re-runs loader -> extractor (_FeatureStream) instead of holding
+        every patch in host memory; cuDNN is pinned deterministic for the fit
+        so the passes agree bit for bit."""
         if recipe["coreset_mode"] == "sequential":
-            batches = []
-            for x, _ in tqdm(loader, desc="patch features", leave=False):
-                f = extractor(x.to(self.device))
-                B, D, h, w = f.shape
-                batches.append(f.permute(0, 2, 3, 1).reshape(B * h * w, D).cpu())
-            self.bank, self.meta = sequential_coreset(batches, recipe, self.device)
+            # cuDNN may pick nondeterministic kernels; each epoch re-extracts,
+            # so the passes must agree bit for bit for the bank to be a pure
+            # function of data + recipe.
+            flags = torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark
+            torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = True, False
+            try:
+                stream = _FeatureStream(extractor, loader, self.device)
+                self.bank, self.meta = sequential_coreset(stream, recipe, self.device)
+            finally:
+                torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = flags
             return self
         rng = np.random.default_rng(recipe["pool_seed"])
         feats, pool_eff = [], None

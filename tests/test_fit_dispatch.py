@@ -13,7 +13,8 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, TensorDataset
 
-from patchcore import RECIPE_KEYS, MemoryBank, bank_recipe, load_bank, save_bank
+from patchcore import (RECIPE_KEYS, MemoryBank, bank_recipe, load_bank, save_bank,
+                       sequential_coreset)
 
 try:
     from pytest import raises
@@ -132,3 +133,57 @@ def test_fps_fit_meta_keeps_pool_counters_and_no_builder_counters():
     assert bank.meta["pool_patches"] == 96 and bank.meta["bank_patches"] == 48
     assert "patches_seen" not in bank.meta and "replacements" not in bank.meta
     assert "epochs_run" not in bank.meta
+
+
+class CountingExtractor:
+    """Input-dependent extractor stand-in that counts its forward calls: the
+    feature grid is the image subsampled 2x (channels = features), so distinct
+    images give distinct patches and the sequential builder makes real
+    replacements across epochs."""
+
+    def __init__(self):
+        self.layers = ["layer2", "layer3"]
+        self.backbone = "fake_resnet50"
+        self.calls = 0
+
+    def __call__(self, x):
+        self.calls += 1
+        return x[:, :, ::2, ::2].contiguous()
+
+
+def varied_loader(n=8, batch=2):
+    g = torch.Generator().manual_seed(7)
+    images = torch.rand(n, 3, 8, 8, generator=g)
+    return DataLoader(TensorDataset(images, torch.arange(n)), batch_size=batch, shuffle=False)
+
+
+def test_sequential_fit_reextracts_features_once_per_epoch():
+    # 8 images x 16 patches = 128 streamed into a 16-patch coreset: distinct
+    # random patches force replacements, so the builder needs >1 epoch. The
+    # stream is re-extracted each epoch instead of replayed from memory, so
+    # the extractor runs once per loader batch per epoch.
+    loader = varied_loader()
+    extractor = CountingExtractor()
+    bank = MemoryBank(device=CPU).fit(extractor, loader,
+                                      recipe=sequential_recipe(coreset_size=16, coreset_epochs=3))
+    assert bank.meta["epochs_run"] >= 2
+    assert extractor.calls == bank.meta["epochs_run"] * len(loader)
+    assert bank.meta["patches_seen"] == bank.meta["epochs_run"] * 8 * 16
+
+
+def test_reextracting_fit_matches_builder_over_materialized_stream():
+    # Streaming the features afresh each epoch must give the bank the builder
+    # produces from the same batches held in memory: same decisions, same
+    # bank, same counters.
+    recipe = sequential_recipe(coreset_size=16, coreset_epochs=3)
+    loader = varied_loader()
+    extractor = CountingExtractor()
+    batches = []
+    for x, _ in loader:
+        f = extractor(x)
+        B, D, h, w = f.shape
+        batches.append(f.permute(0, 2, 3, 1).reshape(B * h * w, D))
+    want_bank, want_meta = sequential_coreset(batches, recipe, CPU)
+    bank = MemoryBank(device=CPU).fit(CountingExtractor(), varied_loader(), recipe=recipe)
+    assert torch.equal(bank.bank, want_bank)
+    assert bank.meta == want_meta
