@@ -18,15 +18,15 @@ observed value (audit shape).
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] `go_no_go(metrics, auroc_min=0.95, recall_min=0.90, fpr_max=0.02)` in `evaluation.py`
+- [x] `go_no_go(metrics, auroc_min=0.95, recall_min=0.90, fpr_max=0.02)` in `evaluation.py`
       returning per-criterion PASS/FAIL verdicts with observed values
-- [ ] Recall families = `recall_*` keys except `recall_untagged`; zero families raises loudly
-- [ ] Study constants are defaults, overridable by the caller
-- [ ] tests/test_go_no_go.py: boundary mapping, independent failures, zero-families raise,
+- [x] Recall families = `recall_*` keys except `recall_untagged`; zero families raises loudly
+- [x] Study constants are defaults, overridable by the caller
+- [x] tests/test_go_no_go.py: boundary mapping, independent failures, zero-families raise,
       overrides, audit shape — hand-built dicts, CPU
-- [ ] Full suite green via the direct command (see Comments)
+- [x] Full suite green via the direct command (see Comments)
 
 ## Comments
 
@@ -42,3 +42,20 @@ observed value (audit shape).
   `/home/matteopiras/miniconda3/envs/anomaly-poc/bin/python tests/mini_pytest.py tests`
   (`just` crashes in this sandbox — DBus transient-scope; pytest is not pip-installable).
   Tests are written in canonical pytest style and collected by tests/mini_pytest.py.
+
+## Answer
+
+Implemented on `tg/02-gonogo-function` (commit `cdaff80`), merged to `threshold-gonogo`
+(fast-forward; suite green there: 50 passed, 0 failed).
+
+- `evaluation.go_no_go(metrics, auroc_min=0.95, recall_min=0.90, fpr_max=0.02)` returns
+  one verdict per criterion as `{criterion: {"verdict": "PASS"|"FAIL", "observed": value}}`
+  — keys: `auroc`, each `recall_<defect>` family (sorted, `recall_untagged` excluded),
+  `fpr`. Study constants are the defaults; FPR passes at `<= fpr_max`, the others at
+  `>= min`.
+- Zero recall families raises `ValueError` naming the missing keys — a metric-key rename
+  can no longer produce a vacuous PASS (spec user story 6).
+- `tests/test_go_no_go.py`: 6 tests — boundary mapping (at-limit PASS, just-beyond FAIL),
+  independent failures, zero-families raise, overridable constants, observed-value shape.
+- Implementer note: its git steps were blocked by a global permission rule; the coordinator
+  committed and merged.
