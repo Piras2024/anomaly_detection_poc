@@ -23,16 +23,16 @@ k/n on the synthetic frame) while every other key behaves identically; unknown r
 
 **Blocked by:** 01 (threshold function).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] `evaluate_run(res, fpr_target=0.02, rule="quantile")`: trailing rule parameter,
+- [x] `evaluate_run(res, fpr_target=0.02, rule="quantile")`: trailing rule parameter,
       threshold via the shared function, default output bit-identical
-- [ ] `resb_sensitivity` and `gray_zone_report` call the shared threshold function;
+- [x] `resb_sensitivity` and `gray_zone_report` call the shared threshold function;
       outputs unchanged on non-empty synthetic frames; empty validation-good raises
-- [ ] `plots.py` score_distributions uses the shared threshold function (display unchanged)
-- [ ] Snapshot regression tests pin evaluate_run's default keys, values and rounding on a
+- [x] `plots.py` score_distributions uses the shared threshold function (display unchanged)
+- [x] Snapshot regression tests pin evaluate_run's default keys, values and rounding on a
       synthetic frame; rank-rule opt-in pinned by empirical-FPR arithmetic
-- [ ] Full suite green via the direct command (see Comments)
+- [x] Full suite green via the direct command (see Comments)
 
 ## Comments
 
@@ -49,3 +49,30 @@ k/n on the synthetic frame) while every other key behaves identically; unknown r
   `/home/matteopiras/miniconda3/envs/anomaly-poc/bin/python tests/mini_pytest.py tests`
   (`just` crashes in this sandbox — DBus transient-scope; pytest is not pip-installable).
   Tests are written in canonical pytest style and collected by tests/mini_pytest.py.
+
+## Answer
+
+Implemented on `tg/03-evaluate-run-rule-param` (commit `cd4cba4`), merged to
+`threshold-gonogo` (merge commit; suite green there: 66 passed, 0 failed).
+Characterization-first: snapshots recorded against the pre-refactor implementation, green
+before the refactor, bit-identical after.
+
+- `evaluate_run(res, fpr_target=0.02, rule="quantile")` — trailing rule parameter,
+  threshold through the shared seam; runner's positional call at `runner.py` stays valid.
+- `resb_sensitivity` (thr_all/thr_clean) and `gray_zone_report` on `threshold()`;
+  `plots.score_distributions` display threshold on `threshold()` (imports it from
+  evaluation). F1-max candidate grid and latency quantiles untouched (unrelated
+  statistics). No inline `np.quantile(val, 1 - fpr_target)` remains in evaluation.py or
+  plots.py.
+- `tests/test_evaluate_run_rule.py` (10 tests): 3 recorded snapshots on a hand-built
+  frame (213 val-good scores 1..213, 8 scrap in 2 families, NaN warm-up latency, 3 gray
+  rows; default `threshold` 208.76 / `fpr` 0.0235; resb `thr_clean` 208.98; gray flags
+  g2.png), gray-None path, rank opt-in (k = floor(0.02·213) = 4 → threshold 210.0, fpr
+  round(4/213, 4) = 0.0188, other keys identical), unknown-rule raise, 3 empty-validation-
+  good raises (plain-empty, all-ResB-coded, gray-report), plots dashed line pinned at a
+  hand-computed exact quantile (50.0 on scores 1..51).
+- Environment note: on this numpy version the pre-refactor empty paths raised IndexError
+  from np.quantile rather than silently producing NaN; post-refactor they raise the
+  intended loud ValueError("empty validation-good scores…") through the shared function.
+- Implementer note: its git steps were blocked by the permission rule; the coordinator
+  committed and merged.
