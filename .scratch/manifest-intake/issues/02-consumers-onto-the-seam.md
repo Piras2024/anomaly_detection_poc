@@ -24,7 +24,7 @@
 
 **Blocked by:** 01 (intake module).
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 - [ ] Runner: one `split_rows` call replaces the four filter lines; the defensive
       fallback block is deleted; crop=False clearing stays a runner concern; the tiled
@@ -52,3 +52,41 @@
 - The bank-cache key must not change: the train list (rel_paths) and recipe inputs are
   identical to today's — if the runner-artifact bank-path tests fail, the transcription
   drifted.
+- Resolution (2026-11-26, mi/02-consumers-onto-the-seam): built exactly the checkboxes;
+  refactor/migration, suite green throughout, no new tests (the ticket asks for none —
+  the moved fallback is already pinned by ticket 01's intake tests).
+  - `runner.py`: `run()` now calls `intake.split_rows(manifest, condition,
+    crop_rects if cfg["crop"] else None)` once — `train_rows = buckets["train"]` feeds
+    `bank_path` and both fit loops, and both score loops iterate the val/test/gray
+    entries (`("val", "test", "gray")` → `buckets[bucket]`). The global branch's
+    defensive fallback block (fill + assert) is deleted — split_rows owns it; the
+    crop=False clearing of the crop columns stays in the runner (cfg semantics), over
+    `buckets.values()` as before over the four frames. The tiled branch inherits the
+    fallback through the seam: unmeasured rows now get the condition-fixed crop in
+    tiled mode too (previously silently uncropped there), ending the global/tiled
+    divergence. Rotation register's condition/in-POC `sub` selection, run() signature,
+    recipe/bank logic, crop_side computation and all artifact formats unchanged.
+    `import intake` added to the flat-module import group.
+  - `verify_restore.py`: the two-line read ritual is now `intake.load_manifest(ROOT)`;
+    the step-3 training-good bank-hash list is
+    `sorted(intake.split_rows(man, cond)["train"].rel_path)` — called after
+    `framing.ensure` (step 2), which supplies the framing columns. Prints/behavior
+    otherwise unchanged.
+  - `run_experiments.ipynb` (setup cell 5): ritual → `manifest = load_manifest(ROOT)`;
+    `from intake import load_manifest` added to the cell's import block (matches the
+    notebook's single-function from-import style, cf. `from framing import crop_of`).
+  - `baseline_med_diff.ipynb` (load cell 0): ritual → `manifest =
+    intake.load_manifest(ROOT)`; `import intake` added to the flat-module import group
+    (`evaluation`, `framing`, `intake`, `runner`). Both notebooks edited surgically at
+    the source-line level: verified cell count, structure and all other cells/outputs
+    byte-identical to base (only the target cell's source changed).
+  - FROZEN verified: `prepare_dataset.py`, `restore_manifest.py` byte-identical to
+    base; no compatibility shims.
+  - Suite: baseline 42 passed / 0 failed → after runner 42/0 → after verify_restore
+    42/0 → final 42 passed / 0 failed, exit 0. `import runner, intake` clean via the
+    conda python; both edited notebooks parse via `json.load` (nbformat 4.4 / 4.5).
+    Bank-cache key unchanged: runner-artifact tests (incl. both bank-path tests) pass
+    unchanged.
+  - Deviations: none. One placement nuance, semantically identical to the deleted
+    block: the crop=False clearing loops over `buckets.values()` (train, val, test,
+    gray — same four frames, same order) instead of the deleted locals.

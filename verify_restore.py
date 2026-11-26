@@ -20,6 +20,7 @@ from pathlib import Path
 import pandas as pd
 
 import framing
+import intake
 from framing import ensure
 from runner import PocConfig, bank_path
 
@@ -28,8 +29,7 @@ OUT = ROOT / "poc_output"
 RUNS = OUT / "runs"
 BANKS = OUT / "banks"
 
-man = pd.read_csv(OUT / "manifest.csv", keep_default_na=False)
-man["in_poc"] = man.in_poc.astype(str).str.lower() == "true"
+man = intake.load_manifest(ROOT)
 by_path = man.set_index("rel_path")
 
 print("=== 1. cross-check scores.csv dei run esistenti ===")
@@ -71,8 +71,7 @@ for cj in sorted(RUNS.glob("*/config.json")):
 # (b) i calcolati ma assenti sono config mai fittati.
 computed, retired = {}, set()
 for (cond, cfg_name), (cfg, run_name, spec) in sorted(run_specs.items()):
-    sub = man[(man.condition == cond) & man.in_poc]
-    train = sorted(sub[(sub.subset == "good") & (sub.split == "train") & (~sub.frame_clipped)].rel_path)
+    train = sorted(intake.split_rows(man, cond)["train"].rel_path)
     bank_file = spec.get("bank")
     if spec.get("pipeline_version") != framing.PIPELINE_VERSION:
         retired.add(bank_file)
