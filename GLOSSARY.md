@@ -41,6 +41,16 @@ _Avoid_: fori satelliti, satellite holes' noise
 
 ## Decision
 
+**Operating threshold**:
+The score above which an image is rejected, set on validation-good images by the quantile
+rule (default) or the rank rule (the study's official rule).
+_Avoid_: cutoff, soglia
+
+**Go/no-go**:
+The study's acceptance verdict on a run: AUROC at least 0.95, recall at least 0.90 per
+defect family, FPR at most 2 % on validation-good.
+_Avoid_: gate, pass/fail
+
 **Manifest**:
 The per-image table of record: provenance, condition, label, split, QA flags and the
 framing measurements. Written once by dataset preparation, augmented in memory by framing;
