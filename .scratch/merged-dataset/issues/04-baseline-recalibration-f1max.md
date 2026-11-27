@@ -12,7 +12,7 @@ stays the only input.
 
 **Blocked by:** 02 (the recalibration calls the F1-max threshold function).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] Pure helper: scores DataFrame in → recalibrated metrics out (FPR, generic recall,
       AUROC at the F1-max threshold), no file I/O inside
@@ -21,3 +21,23 @@ stays the only input.
       poc_output/runs — the notebook will pick the latest run per condition+config)
 - [ ] Tests with synthetic scores frames (known threshold/FPR/recall relationships),
       CPU only, black-box; full suite green via `just test`
+
+## Answer
+
+- **Signature:** `evaluation.recalibrate_f1max(res) -> dict` — one run's scores
+  DataFrame (runner.run schema) in, pure, no file I/O; lives in evaluation.py next to
+  `f1max_threshold`, which it calls for the operating threshold.
+- **Metric keys:** `threshold`, `fpr`, `recall`, `auroc`. Negatives: `bucket=="val" &
+  subset=="good"` (via `val_good_scores`); positives: ALL `subset=="scrap"` rows as one
+  generic class, defect tags ignored (single `recall` key, no `recall_*` families).
+  Rejection at `s >= t`; AUROC over the same val-good + scrap pool; good rows outside
+  the val bucket never join the negative pool; no val-good or no scraps raises loudly
+  through `f1max_threshold`.
+- **Rounding:** house style of the metrics dicts — `threshold`/`fpr`/`auroc` to 4
+  decimals, `recall` to 3 (like `recall_*` in `evaluate_run`).
+- **Tests:** tests/test_baseline_recalibration.py — synthetic frames, hand-computed
+  expectations (perfect separation, partial overlap, imbalanced, tag-rename invariance,
+  val-only negatives, rounding edge, loud failures). Suite 131 passed / 0 failed; also
+  smoke-checked read-only on both real baseline scores.csv (forate c6: fpr 0.1878 /
+  recall 0.898 / auroc 0.8992; non_forate c4notiled: fpr 0.0608 / recall 0.8 /
+  auroc 0.9507).
