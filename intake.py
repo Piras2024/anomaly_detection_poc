@@ -117,6 +117,18 @@ MERGED_EXPECTED_COUNTS = {"train_good": 989, "val_good": 660, "val_anomaly": 151
                           "test_anomaly": 151, "gray": 41}
 
 
+def bucket_counts(buckets):
+    """The merged spec's bucket-count dict for one split_rows result: training
+    rows, val-good vs val-anomaly, test anomalies and the gray zone — built in
+    one place so the builder's loud assert and the notebook's spec check
+    compare the very same counts against MERGED_EXPECTED_COUNTS."""
+    return {"train_good": len(buckets["train"]),
+            "val_good": int((buckets["val"].subset == "good").sum()),
+            "val_anomaly": int((buckets["val"].subset == "scrap").sum()),
+            "test_anomaly": len(buckets["test"]),
+            "gray": len(buckets["gray"])}
+
+
 def build_merged_manifest(manifest, seed=42):
     """The merged pseudo-condition manifest: the in-POC rows of both studies
     copied in memory with condition 'merged' — no file moved, nothing written
@@ -165,11 +177,7 @@ def build_merged_manifest(manifest, seed=42):
     merged = sub.reset_index(drop=True)
 
     buckets = split_rows(merged, MERGED_CONDITION)
-    observed_counts = {"train_good": len(buckets["train"]),
-                       "val_good": int((buckets["val"].subset == "good").sum()),
-                       "val_anomaly": int((buckets["val"].subset == "scrap").sum()),
-                       "test_anomaly": len(buckets["test"]),
-                       "gray": len(buckets["gray"])}
+    observed_counts = bucket_counts(buckets)
     assert observed_counts == MERGED_EXPECTED_COUNTS, (
         f"merged bucket counts off spec: observed {observed_counts}, "
         f"expected {MERGED_EXPECTED_COUNTS}")
