@@ -5,17 +5,18 @@ One public function: `score_rows(rows, root, extractor, bank, cfg, poc) ->
 records`. `rows` is one bucket's manifest rows (pandas DataFrame, prep already
 decided); `cfg` is the design entry as it exists (tiling flag, tile_size/
 tile_stride or input_size, rotation, crop); `poc` supplies tile top-k, tile
-pad, score sigma and the global score pooling (score_pool/score_topk;
-duck-typed: only those fields are read). It
+pad, score sigma and the global score pooling (score_pool/score_topk/
+score_toppct; duck-typed: only those fields are read). It
 returns one record per row — plain dicts with keys exactly
 {"row", "score", "cmap", "latency_ms"}: the manifest row, the image score
 (float), the full anomaly map and the latency in ms. The map is ALWAYS
 present — global: the smoothed map at (input_size, input_size); tiled: the
 native-resolution canvas at the loaded image's (H, W) — and the caller
-decides keep or discard. The image score is the max of the smoothed map in
-the global path and the mean of the top-k tile scores in the tiled path
-(cmap.max() coincides with it only for the global map, or tile_topk=1);
-scores.csv stores whatever score the seam put in the record.
+decides keep or discard. The image score is pool_score of the smoothed map
+in the global path (max by default) and the mean of the top-k tile scores
+in the tiled path (cmap.max() coincides with it only for the global map,
+or tile_topk=1); scores.csv stores whatever score the seam put in the
+record.
 
 Latency scope + warmup rule (the one authoritative statement; supersedes the
 scattered copies that lived in runner.py, tiling.py and the tiled per-image
@@ -53,9 +54,10 @@ def score_rows(rows, root, extractor, bank, cfg, poc):
 
     Returns a list of records, one per row, in row order: dicts with keys
     exactly {"row", "score", "cmap", "latency_ms"} — the manifest row, the
-    image score (float: the max of the smoothed map in the global path, the
-    mean of the top-k tile scores in the tiled path — the same as cmap.max()
-    only for the global map, or tile_topk=1), the full anomaly map (always
+    image score (float: pool_score of the smoothed map in the global path
+    (max by default), the mean of the top-k tile scores in the tiled path —
+    the same as cmap.max() only for the global map, or tile_topk=1), the
+    full anomaly map (always
     present; global at (input_size, input_size), tiled at the loaded image's
     native (H, W)) and the latency in ms under the module's latency scope +
     warmup rule (see the module docstring). Global and tiled modes dispatch
@@ -89,13 +91,16 @@ def _score_patch(bank, f_j, out_size, sigma, forward_share_s):
 def pool_score(m, poc):
     """Image score from the global anomaly map. max is the single hottest
     pixel (classic, noise-sensitive); topk averages the k hottest pixels and
-    p99 takes the 99th percentile — both survive one noisy patch dominating
-    the image while a real defect, spanning many patches, keeps scoring."""
+    toppct the hottest ceil(score_toppct * map size) pixels (AnomalyDINO
+    mean_top1p semantics) — both survive one noisy patch dominating the image
+    while a real defect, spanning many patches, keeps scoring. Unknown pools
+    fall back to max."""
     if poc.score_pool == "topk":
         k = max(1, min(int(poc.score_topk), m.size))
         return float(np.partition(m, -k, axis=None)[-k:].mean())
-    if poc.score_pool == "p99":
-        return float(np.quantile(m, 0.99))
+    if poc.score_pool == "toppct":
+        k = max(1, min(int(np.ceil(poc.score_toppct * m.size)), m.size))
+        return float(np.partition(m, -k, axis=None)[-k:].mean())
     return float(m.max())
 
 

@@ -85,8 +85,9 @@ class PocConfig:
     crop_mode: str = "auto"        # auto | fixed | content
     backbone: str = "wide_resnet50_2"
     score_sigma: float = 4.0       # gaussian smoothing of the anomaly map (px at model input)
-    score_pool: str = "max"        # image score from the global map: max | topk | p99 (robustness to single-patch noise)
+    score_pool: str = "max"        # image score from the global map: max | topk | toppct (robustness to single-patch noise)
     score_topk: int = 100          # topk pool: mean of the k hottest map pixels (defect-scale area)
+    score_toppct: float = 0.01     # toppct pool: mean of the hottest score_toppct fraction of map pixels (AnomalyDINO mean_top1p)
     tile_topk: int = 3             # image score = mean of top-k tile scores (tiling config)
     tile_pad_px: int = 100         # piece-bbox pad for tile filtering (tiling config)
     contact_sheet_n: int = 50      # heatmap contact sheet size (study: ~50 sampled scraps)
