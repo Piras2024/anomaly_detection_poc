@@ -40,6 +40,10 @@ The four identical rotating bolt holes around the piece, excluded from every reg
 score because they are positioning noise, not defects.
 _Avoid_: fori satelliti, satellite holes' noise
 
+**Retired**:
+**Faccia** and **Bordino**, retired 2026-11-27 — the region set is anello_esterno /
+anello_interno / anelli; see `.scratch/anelli-regions-night-config/spec.md`.
+
 ## Decision
 
 **Operating threshold**:
