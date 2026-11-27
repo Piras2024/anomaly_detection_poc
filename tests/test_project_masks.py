@@ -7,7 +7,7 @@ from the same manifest row + decoded prep-time crop `region_masks` reads — no
 native mask dict is ever fed in, so a [::k]-style nearest-sampling disagreement
 cannot exist (the retired bordino path is gone, pinned by a TypeError test).
 The non-integer 1696->448 and 1696->768 (c6) scalings land where geometry says:
-both rings flip at 0.85/1.06 r*s and 0.21/0.27 r*s on every cardinal ray about
+both rings flip at 0.85/1.06 r*s and 0.235/0.265 r*s on every cardinal ray about
 the scaled piece center, a satellite hole inside the inner band drops out of it
 (exclusion applied to every region), and the satellite disks carry the margin
 plus a bleed of at least twice the map sigma so smoothed hole-edge values stay
@@ -34,7 +34,7 @@ CY = BBOX[1] + BBOX[2] / 2 - CROP[1]     # 784.0 — 64 px off the crop center
 R = BBOX[2] / 2                          # 640.0
 SIGMA = 4.0                              # the map's gaussian sigma (score_sigma)
 R_IN, R_OUT = 0.85, 1.06
-H_IN, H_OUT = 0.21, 0.27
+H_IN, H_OUT = 0.235, 0.265
 
 KEYS = {"anello_esterno", "anello_interno", "satellite"}
 
@@ -118,8 +118,8 @@ def test_bleed_keeps_smoothed_hole_edge_excluded():
 
 
 def test_satellite_hole_inside_the_inner_band_is_excluded_from_it():
-    # A hole at 0.24 r — inside the inner band [0.21 r, 0.27 r] and inside the
-    # framing hole-radius filter [0.2 R, 0.9 R] — is excluded from
+    # A hole at 0.24 r — inside the inner band [0.235 r, 0.265 r] and inside
+    # the framing hole-radius filter [0.2 R, 0.9 R] — is excluded from
     # anello_interno on the map grid (the exclusion applies to every region);
     # the mirrored point across the piece center stays in.
     hx, hy = CX + 0.24 * R, CY
