@@ -6,9 +6,9 @@ generations stop drifting. The public surface: `region_masks` (per-image
 native-resolution masks), `median_template` (the canonical median template of
 the training-good), `med_diff_score` (absolute difference from the median
 template, smoothed, aggregated under a mask), `region_variant_mask` (the
-composed scoring mask for the study's variants: faccia, anello, or bordi =
-anello | bordino) and `project_masks` (projection of those masks onto the
-model's map grid). Only notebooks and tests import it.
+composed scoring mask for the study's single variant: anelli =
+anello_esterno | anello_interno) and `project_masks` (projection of those
+masks onto the model's map grid). Only notebooks and tests import it.
 
 The canonical rules encoded here (retiring the drifted in-notebook variants):
 the median template is the per-pixel median of a seeded sample of 32
@@ -16,15 +16,16 @@ training-good rows, frame-clipped images excluded (the no-exclusion variant
 is the retired buggy one), with one template per rotation state —
 rotation=False decodes the crops as stored, rotation=True loads them through
 the existing aligned loader per the prep-time rule, so a rotated comparison
-scores against a rotated reference; faccia is the inner disc, anello the ring
-between the inner and outer radius fractions of the per-image piece radius;
-bordino is the dark component containing the crop center (fallback: the
-component nearest the center when the center misses), dilated, unclamped by
-the ring — the dilate-all-components variant is retired; satellite exclusion
-disks cover each detected hole plus a margin, applied to every region. Every
-knob is a named parameter with the canonical default, and the fallback radius
-is the recorded ~730 value as an explicit parameter, never derived from the
-framing cache at runtime.
+scores against a rotated reference; anello_esterno is the ring between the
+inner and outer radius fractions (0.85–1.06) of the per-image piece radius,
+anello_interno the band between h_in and h_out (0.21–0.27 r, equivalent to
+0.85–1.06 x the hole edge at ~0.25 r) — both pure geometry about the piece
+center: image content (dark pixels, components) never influences a region
+mask (the content-based faccia and bordino variants are retired); satellite
+exclusion disks cover each detected hole plus a margin, applied to every
+region. Every knob is a named parameter with the canonical default, and the
+fallback radius is the recorded ~730 value as an explicit parameter, never
+derived from the framing cache at runtime.
 
 Masks live on the prep-time-rule frame the caller passes in: the decoded
 (aligned) crop at native resolution. The manifest row's bbox columns are
@@ -108,54 +109,40 @@ def _satellite_disks(img, cx, cy, radius, hole_gray_max, sat_margin_px, downscal
                                                        hole_gray_max, downscale)])
 
 
-def _bordino(img, hole_gray_max, hole_dilation):
-    """The dark component containing the crop center, dilated — unclamped by
-    the ring. When the center lands on no dark component, the component whose
-    centroid is nearest the center wins (the canonical fallback); no dark
-    component at all leaves the mask empty."""
-    h, w = img.shape
-    dark = img < hole_gray_max
-    lab, n = ndimage.label(dark)
-    if n == 0:
-        return np.zeros(img.shape, bool)
-    cid = lab[h // 2, w // 2]
-    if cid == 0:
-        cents = ndimage.center_of_mass(dark, lab, range(1, n + 1))
-        cid = int(np.argmin([np.hypot(c[0] - h / 2, c[1] - w / 2) for c in cents])) + 1
-    return ndimage.binary_dilation(lab == cid, iterations=hole_dilation)
-
-
-def region_masks(row, img, r_in=0.85, r_out=1.06, hole_gray_max=80,
-                 hole_dilation=30, sat_margin_px=16, fallback_radius=730.0,
+def region_masks(row, img, r_in=0.85, r_out=1.06, h_in=0.21, h_out=0.27,
+                 hole_gray_max=80, sat_margin_px=16, fallback_radius=730.0,
                  downscale=4):
     """Per-image region masks for one manifest row + its decoded prep-time
-    crop: a dict of four boolean masks shaped like `img` —
+    crop: a dict of three boolean masks shaped like `img` —
 
-    - "faccia": inner disc, rr <= r_in * r about the piece center;
-    - "anello": ring, r_in * r <= rr <= r_out * r;
-    - "bordino": the dilated dark component containing the crop center
-      (fallback: the component nearest the center), unclamped by the ring;
+    - "anello_esterno": the outer ring, r_in * r <= rr <= r_out * r about the
+      piece center;
+    - "anello_interno": the hole-rim ring, h_in * r <= rr <= h_out * r about
+      the piece center — the band hugging the measured central-hole rim,
+      whose outer edge sits at ~0.25 r;
     - "satellite": the exclusion disks, one per detected hole with radius
       r_hole + sat_margin_px (r_hole from the hole's equivalent-area radius).
 
-    The satellite exclusion is applied to every region mask, so no region
-    score can be polluted by the rotating holes. `r` is bbox_d / 2 from the
-    row's framing columns; a row without a measured bbox (NaN bbox_d) builds
-    the masks on the fixed crop rect with `fallback_radius`. Knob defaults
-    are the canonical constants: ring fractions 0.85/1.06, hole gray
-    threshold 80, hole dilation 30, satellite margin 16, fallback radius
-    730. `downscale` is the hole-detection downsampling of the framing
+    Pure geometry about the piece center: image content (dark pixels,
+    components) never influences a region mask, so a defect cannot drag its
+    own region. The satellite exclusion is applied to every region mask, so
+    no region score can be polluted by the rotating holes. `r` is bbox_d / 2
+    from the row's framing columns; a row without a measured bbox (NaN bbox_d)
+    builds the masks on the fixed crop rect with `fallback_radius`. Knob
+    defaults are the canonical constants: ring fractions 0.85/1.06, band
+    fractions 0.21/0.27, hole gray threshold 80, satellite margin 16, fallback
+    radius 730. `downscale` is the hole-detection downsampling of the framing
     module."""
     h, w = img.shape
     cx, cy, r = _piece_center(row, w, h, fallback_radius)
     yy, xx = np.mgrid[0:h, 0:w]
     rr = np.hypot(xx - cx, yy - cy)
     satellite = _satellite_disks(img, cx, cy, r, hole_gray_max, sat_margin_px, downscale)
-    bordino = _bordino(img, hole_gray_max, hole_dilation)
-    faccia = rr <= r_in * r
-    anello = (rr >= r_in * r) & (rr <= r_out * r)
-    return {"faccia": faccia & ~satellite, "anello": anello & ~satellite,
-            "bordino": bordino & ~satellite, "satellite": satellite}
+    anello_esterno = (rr >= r_in * r) & (rr <= r_out * r)
+    anello_interno = (rr >= h_in * r) & (rr <= h_out * r)
+    return {"anello_esterno": anello_esterno & ~satellite,
+            "anello_interno": anello_interno & ~satellite,
+            "satellite": satellite}
 
 
 def median_template(rows, root, rotation=False, n_median=32, seed=42):
