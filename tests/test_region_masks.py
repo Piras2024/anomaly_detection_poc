@@ -27,7 +27,7 @@ BBOX = (140.0, 110.0, 600.0)            # bbox_x, bbox_y, bbox_d (full frame)
 CX = BBOX[0] + BBOX[2] / 2 - CROP[0]    # piece center in crop coords: 420.0
 CY = BBOX[1] + BBOX[2] / 2 - CROP[1]    # 380.0
 R = BBOX[2] / 2                         # 300.0
-R_IN, R_OUT = 0.85, 1.06
+R_IN, R_OUT = 0.90, 1.06
 H_IN, H_OUT = 0.25, 0.34
 
 KEYS = {"anello_esterno", "anello_interno"}
@@ -48,14 +48,14 @@ def test_region_dict_has_exactly_the_two_rings():
         assert m.dtype == bool
         assert m.shape == (SIZE, SIZE)
     # The piece center sits in no ring: the inner band starts at 0.25 r, the
-    # outer at 0.85 r.
+    # outer at 0.90 r.
     assert not masks["anello_esterno"][int(CY), int(CX)]
     assert not masks["anello_interno"][int(CY), int(CX)]
 
 
 def test_outer_ring_bounds_honored_about_the_piece_center():
     masks = region_masks(manifest_row(), piece_image())
-    # Cardinal rays from the piece center: the 0.85r / 1.06r bounds flip
+    # Cardinal rays from the piece center: the 0.90r / 1.06r bounds flip
     # anello_esterno within +-4 px of the exact radii. A ring centered on the
     # crop center instead (36 px away) would fail one direction or the other.
     for off, inside in [(int(R_IN * R) - 4, False), (int(R_IN * R) + 4, True),
@@ -81,13 +81,13 @@ def test_inner_ring_bounds_honored_about_the_piece_center():
 def test_dark_hole_inside_a_band_is_not_removed():
     # The satellite exclusion retired: a dark hole's pixels stay in whatever
     # band they geometrically fall in — no exclusion anymore. One hole inside
-    # each band (the inner at 0.28 r, the outer at 0.87 r): each stays in its
+    # each band (the inner at 0.28 r, the outer at 0.95 r): each stays in its
     # band, and both rings come out pixel-identical to the clean piece's.
-    hx_in, hx_out = int(CX + 0.28 * R), int(CX + 0.87 * R)
+    hx_in, hx_out = int(CX + 0.28 * R), int(CX + 0.95 * R)
     holed = region_masks(manifest_row(),
                          piece_image(holes=[(30, hx_in, CY), (30, hx_out, CY)]))
     assert holed["anello_interno"][int(CY), hx_in]      # 0.28 r is in-band
-    assert holed["anello_esterno"][int(CY), hx_out]     # 0.87 r is in-band
+    assert holed["anello_esterno"][int(CY), hx_out]     # 0.95 r is in-band
     clean = region_masks(manifest_row(), piece_image())
     assert np.array_equal(holed["anello_interno"], clean["anello_interno"])
     assert np.array_equal(holed["anello_esterno"], clean["anello_esterno"])
@@ -108,7 +108,7 @@ def test_content_cannot_drag_the_rings():
 
 def test_nan_bbox_builds_both_rings_on_the_fallback_radius():
     # NaN bbox_d: geometry on the crop rect with the recorded ~730 radius. Its
-    # 0.85r = 620 clears every corner of the crop (max rr ~566), so
+    # 0.90r = 657 clears every corner of the crop (max rr ~566), so
     # anello_esterno is empty on the fixed crop rect; the inner band
     # 0.25-0.34r (~182-248 px) is a non-empty ring about the crop center.
     masks = region_masks(manifest_row(bbox=(np.nan, np.nan, np.nan)), piece_image())

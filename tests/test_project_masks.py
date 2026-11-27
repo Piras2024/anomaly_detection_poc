@@ -7,7 +7,7 @@ from the same manifest row + decoded prep-time crop `region_masks` reads — no
 native mask dict is ever fed in, so a [::k]-style nearest-sampling disagreement
 cannot exist (the retired bordino path is gone, pinned by a TypeError test).
 The non-integer 1696->448 and 1696->768 (c6) scalings land where geometry says:
-both rings flip at 0.85/1.06 r*s and 0.25/0.34 r*s on every cardinal ray about
+both rings flip at 0.90/1.06 r*s and 0.25/0.34 r*s on every cardinal ray about
 the scaled piece center. The satellite exclusion retired 2026-11-27: the rings
 are geometric and the satellites live outside them — a dark hole inside a band
 stays in it, nothing is excluded. Every assertion is independent oracle
@@ -31,7 +31,7 @@ CX = BBOX[0] + BBOX[2] / 2 - CROP[0]     # piece center in crop coords: 856.0
 CY = BBOX[1] + BBOX[2] / 2 - CROP[1]     # 784.0 — 64 px off the crop center
 R = BBOX[2] / 2                          # 640.0
 SIGMA = 4.0                              # the map's gaussian sigma (score_sigma)
-R_IN, R_OUT = 0.85, 1.06
+R_IN, R_OUT = 0.90, 1.06
 H_IN, H_OUT = 0.25, 0.34
 
 KEYS = {"anello_esterno", "anello_interno"}

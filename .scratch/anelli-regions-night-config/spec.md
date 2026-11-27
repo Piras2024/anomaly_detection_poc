@@ -182,3 +182,24 @@ di `anello_interno` passa da `h_in=0.21, h_out=0.27` a **`h_in=0.235, h_out=0.26
 val-good forate): quasi tutta superficie, piccola coda nel vuoto. Motivo: con
 [0.85, 1.06] × il bordo il ~40 % dei pixel della banda cadeva dentro il foro
 (l'anello "galleggiava" nello spazio vuoto). Ticket: `issues/08-band-recalibration.md`.
+
+**2026-11-27 — seconda emendamento (mask-check sulla banda [0.94, 1.06]):** la banda
+a cavallo del bordo resta sulla smussatura del foro e legge peggio della precedente.
+`anello_interno` diventa **`h_in=0.25, h_out=0.34`** = [1.00, 1.36] × il bordo del
+foro (0.250 r): tutta superficie, la corona delle bave di trapano con margine.
+Ticket: `issues/09-band-recalibration-2.md`.
+
+**2026-11-27 — terzo emendamento (satelliti fuori gioco):** la macchina dei
+satelliti esce dal sistema regioni: nessuna esclusione applicata agli anelli,
+nessun disco/maschera satellite nelle figure, tassonomia argmax
+(anello_esterno, anello_interno, fuori). Giustifica: i dischi dei satelliti
+non intersecano le bande su nessuna delle 213 val-good (0/726 overlap) — i
+satelliti sono patch fuori dalle maschere degli anelli e non rientrano nello
+score. Ticket: `issues/10-drop-satellites.md`.
+
+**2026-11-27 — quarto emendamento (anello esterno + overlay):** `r_in` dell'anello
+esterno alza da 0.85 a **0.90** (banda 0.90–1.06 r: prende troppa parte interna del
+disco). Nell'ultima cella (overlay) si rimuove il marcatore "+" del max della
+variante (copre il difetto, anche nello zoom); la selezione dei falsi allarmi resta
+i peggiori good(val) per `region_anelli` (già presenti). Ticket:
+`issues/11-outer-ring-overlay.md`.

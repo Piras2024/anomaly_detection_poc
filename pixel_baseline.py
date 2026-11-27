@@ -18,7 +18,7 @@ is the retired buggy one), with one template per rotation state —
 rotation=False decodes the crops as stored, rotation=True loads them through
 the existing aligned loader per the prep-time rule, so a rotated comparison
 scores against a rotated reference; anello_esterno is the ring between the
-inner and outer radius fractions (0.85–1.06) of the per-image piece radius,
+inner and outer radius fractions (0.90–1.06) of the per-image piece radius,
 anello_interno the band between h_in and h_out (0.25–0.34 r, equivalent to
 [1.00, 1.36] × the measured hole edge at ≈ 0.25 r, entirely on the rim
 surface) — both pure geometry about the piece center: image content (dark
@@ -60,7 +60,7 @@ def _piece_center(row, w, h, fallback_radius):
     return w / 2, h / 2, fallback_radius
 
 
-def region_masks(row, img, r_in=0.85, r_out=1.06, h_in=0.25, h_out=0.34,
+def region_masks(row, img, r_in=0.90, r_out=1.06, h_in=0.25, h_out=0.34,
                  fallback_radius=730.0):
     """Per-image region masks for one manifest row + its decoded prep-time
     crop: a dict of two boolean masks shaped like `img` —
@@ -79,7 +79,7 @@ def region_masks(row, img, r_in=0.85, r_out=1.06, h_in=0.25, h_out=0.34,
     `r` is bbox_d / 2 from the row's framing columns; a row without a
     measured bbox (NaN bbox_d) builds the masks on the fixed crop rect with
     `fallback_radius`. Knob defaults are the canonical constants: ring
-    fractions 0.85/1.06, band fractions 0.25/0.34, fallback radius 730."""
+    fractions 0.90/1.06, band fractions 0.25/0.34, fallback radius 730."""
     h, w = img.shape
     cx, cy, r = _piece_center(row, w, h, fallback_radius)
     yy, xx = np.mgrid[0:h, 0:w]
@@ -129,7 +129,7 @@ def region_variant_mask(masks, variant):
     return masks["anello_esterno"] | masks["anello_interno"]
 
 
-def project_masks(row, img, input_size, sigma, r_in=0.85, r_out=1.06,
+def project_masks(row, img, input_size, sigma, r_in=0.90, r_out=1.06,
                   h_in=0.25, h_out=0.34, fallback_radius=730.0):
     """Projected region masks on the model's map grid: the same two-mask dict
     as `region_masks`, shaped (input_size, input_size), for masked PatchCore
