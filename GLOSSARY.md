@@ -20,7 +20,7 @@ _Avoid_: preprocessing, data pipeline, framing
 ## Regions
 
 **anello_esterno**:
-The geometric ring 0.85–1.06 × the piece radius about the piece center, where rim defects
+The geometric ring 0.90–1.06 × the piece radius about the piece center, where rim defects
 (bave di bordo, ammaccature di bordo) live.
 _Avoid_: ring, rim, border, anello
 
