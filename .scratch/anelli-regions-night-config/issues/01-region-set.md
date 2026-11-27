@@ -1,6 +1,6 @@
 # 01: region set — two geometric rings in `pixel_baseline.region_masks`
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **What to build:** the module-level region-set change of the spec (`.scratch/anelli-regions-night-config/spec.md`, §Implementation Decisions "Region set (module)" + "Deletions (module)") in `pixel_baseline.py`, plus its test file rewrite.
 
@@ -30,3 +30,12 @@ Deletions: `faccia`, the content-based `bordino`, the `_bordino` helper, the `ho
 - [ ] content cannot drag the inner ring: a dark bar/component through the crop center (the retired bordino bait) leaves `anello_interno` pixel-identical to the clean piece's
 - [ ] rows without a measured bbox (NaN bbox_d) build both rings on the fallback radius path (recorded ~730): `anello_esterno` empty on the fixed crop rect, `anello_interno` a non-empty band about the crop center
 - [ ] retired surface cannot come back: passing `hole_dilation=` raises TypeError; the dict has no `faccia`/`bordino`/`anello` keys
+
+## Answer
+
+- **Branch:** `an/01-region-set` (worktree `.worktrees/an-01`), head `7be7511` — integration tip `5636e5f` already an ancestor, `git merge anelli-regions-night-config` = "Already up to date", no conflicts; branch left checked out.
+- **What changed** (commits `d0308f2`, `7be7511`; claim `2553d7c`):
+  - `pixel_baseline.py`: `region_masks` now returns exactly three masks — `anello_esterno` (the outer ring, unchanged 0.85–1.06 r geometry, renamed key), `anello_interno` (new geometric band `h_in·r ≤ rr ≤ h_out·r` about the piece center, canonical defaults `h_in=0.21`, `h_out=0.27`) and `satellite` (unchanged machinery, applied to every region). New named knobs `h_in`/`h_out` placed after `r_in`/`r_out` (mirroring ticket 02's projected signature). Deleted: `faccia`, the content-based `bordino`, the `_bordino` helper, the `hole_dilation` parameter; `hole_gray_max` stays. Module docstring's public-surface and canonical-rules paragraphs rewritten to the two-ring language (`anelli` composition named as the target surface; `region_variant_mask`/`project_masks` bodies untouched — tickets 03/02 own them).
+  - `tests/test_region_masks.py`: rewritten (8 tests, same black-box synthetic style) — dict keys exactly the three; cardinal-ray flips at 0.85/1.06 r and 0.21/0.27 r (±4 px) about the piece center; center in no ring, 0.24 r in `anello_interno`; satellite margin (hole_r+16) and in-band exclusion on both rings with mirrored points in; dark bar through the crop center (the retired bordino bait, actually crossing the band) leaves both rings pixel-identical to the clean piece's; NaN-bbox fallback (~730) builds both rings on the crop center (`anello_esterno` empty, band flips pinned); `hole_dilation=` raises TypeError and no `faccia`/`bordino`/`anello` keys can come back.
+- **Test evidence (TDD red→green):** slice 1 — new dict/bounds tests vs old module: 0 passed / 3 failed (KeyError `anello_interno`/`anello_esterno`) → after the module change: 3 passed / 0 failed; slices 2–3 (satellite margin, per-region exclusion, content-independence, fallback, retired surface): 8 passed / 0 failed final file.
+- **Full suite:** `/home/matteopiras/miniconda3/envs/anomaly-poc/bin/python tests/mini_pytest.py tests` → **107 passed, 5 failed**. The 5 are the pre-existing tests of the retired surface in `tests/test_project_masks.py` (4 × KeyError `'bordino'` — `project_masks`' nearest-sampling path, ticket 02 owns the rewrite) and `tests/test_median_template_score.py::test_region_variants_score_through_region_masks` (KeyError `'faccia'`, ticket 04 owns the rewrite). They go green when those tickets land; every other test passes, including all 8 new ones.
