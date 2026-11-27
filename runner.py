@@ -16,7 +16,7 @@ Artifacts (per run dir poc_output/runs/{stamp}_{condition}_{config}/):
                 + rotation_register stats)
   scores.csv    per-image condition/config/bucket/subset/defect/score/latency
   metrics.json  evaluate_run() output (threshold, FPR, AUROC, recall, latency)
-  maps.npz(+_index.json)  deterministic sample of test anomaly maps
+  maps.npz(+_index.json)  deterministic sample of test anomaly maps + top val-good maps
 Banks are cached across runs in poc_output/banks/, keyed by
 bank_{condition}_{config}_{hash8}.pt where the hash covers the condition,
 config name, the sorted training file list and the bank recipe — changed
@@ -67,6 +67,7 @@ from tiling import (
 )
 
 CANVAS_DOWNSAMPLE = 4  # maps.npz stores the tiled canvas at this downsample factor
+GOOD_MAPS_TOP_N = 20  # maps.npz also keeps the top-N val-good maps (worst false positives)
 
 
 @dataclass
@@ -83,6 +84,8 @@ class PocConfig:
     crop_mode: str = "auto"        # auto | fixed | content
     backbone: str = "wide_resnet50_2"
     score_sigma: float = 4.0       # gaussian smoothing of the anomaly map (px at model input)
+    score_pool: str = "max"        # image score from the global map: max | topk | p99 (robustness to single-patch noise)
+    score_topk: int = 100          # topk pool: mean of the k hottest map pixels (defect-scale area)
     tile_topk: int = 3             # image score = mean of top-k tile scores (tiling config)
     tile_pad_px: int = 100         # piece-bbox pad for tile filtering (tiling config)
     contact_sheet_n: int = 50      # heatmap contact sheet size (study: ~50 sampled scraps)
@@ -362,6 +365,8 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
         if len(test_recs) > keep_maps:
             rng = random.Random(42)
             test_recs = [test_recs[i] for i in sorted(rng.sample(range(len(test_recs)), keep_maps))]
+        good_recs = sorted(recs.get("val") or [], key=lambda r: r["score"], reverse=True)[:GOOD_MAPS_TOP_N]
+        map_recs = test_recs + good_recs
         # The seam returns maps at native/working resolution; tiled runs store
         # the canvas downsampled by CANVAS_DOWNSAMPLE, global runs the full
         # working-resolution map.
@@ -369,9 +374,9 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
                             **{f"map_{i:03d}":
                                (r["cmap"][::CANVAS_DOWNSAMPLE, ::CANVAS_DOWNSAMPLE]
                                 if tiling else r["cmap"]).astype(np.float16)
-                               for i, r in enumerate(test_recs)})
+                               for i, r in enumerate(map_recs)})
         with open(run_dir / "maps_index.json", "w") as f:
-            json.dump([r["row"].rel_path for r in test_recs], f)
+            json.dump([r["row"].rel_path for r in map_recs], f)
 
     metrics = {"condition": condition, "config": name, **evaluate_run(res, poc.fpr_target)}
     with open(run_dir / "metrics.json", "w") as f:

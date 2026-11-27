@@ -5,7 +5,8 @@ One public function: `score_rows(rows, root, extractor, bank, cfg, poc) ->
 records`. `rows` is one bucket's manifest rows (pandas DataFrame, prep already
 decided); `cfg` is the design entry as it exists (tiling flag, tile_size/
 tile_stride or input_size, rotation, crop); `poc` supplies tile top-k, tile
-pad and score sigma (duck-typed: only those three fields are read). It
+pad, score sigma and the global score pooling (score_pool/score_topk;
+duck-typed: only those fields are read). It
 returns one record per row — plain dicts with keys exactly
 {"row", "score", "cmap", "latency_ms"}: the manifest row, the image score
 (float), the full anomaly map and the latency in ms. The map is ALWAYS
@@ -84,6 +85,19 @@ def _score_patch(bank, f_j, out_size, sigma, forward_share_s):
     return m, forward_share_s + time.perf_counter() - t1
 
 
+def pool_score(m, poc):
+    """Image score from the global anomaly map. max is the single hottest
+    pixel (classic, noise-sensitive); topk averages the k hottest pixels and
+    p99 takes the 99th percentile — both survive one noisy patch dominating
+    the image while a real defect, spanning many patches, keeps scoring."""
+    if poc.score_pool == "topk":
+        k = max(1, min(int(poc.score_topk), m.size))
+        return float(np.partition(m, -k, axis=None)[-k:].mean())
+    if poc.score_pool == "p99":
+        return float(np.quantile(m, 0.99))
+    return float(m.max())
+
+
 def _score_rows_global(rows, root, extractor, bank, cfg, poc):
     """Global path: dataset -> loader -> batched forward -> k-NN -> upsample
     -> smooth -> max. Batched forwards are attributed evenly across their
@@ -101,7 +115,7 @@ def _score_rows_global(rows, root, extractor, bank, cfg, poc):
             amap, lat_s = _score_patch(bank, f[j], S, poc.score_sigma,
                                        forward_s / f.shape[0])
             r = rows.iloc[int(idx[j])]
-            out.append({"row": r, "score": float(amap.max()), "cmap": amap,
+            out.append({"row": r, "score": pool_score(amap, poc), "cmap": amap,
                         "latency_ms": lat_s * 1000.0})
     return out
 
