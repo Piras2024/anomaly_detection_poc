@@ -40,6 +40,30 @@ def threshold(val_scores, fpr_target, rule="quantile"):
     raise ValueError(f"unknown rule {rule!r}; use 'quantile' or 'rank'")
 
 
+def f1max_threshold(neg_scores, pos_scores):
+    """Operating threshold maximizing F1 on the candidate grid the run metrics
+    use: the 1-99% quantiles of the pooled scores (negatives + positives),
+    deduplicated — the same construction as evaluate_run's internal grid.
+    Negatives are the validation-good scores, positives the val anomalies as
+    one generic class; an image is rejected at s >= t. Returns the unrounded
+    argmax threshold; rounding stays at the metric-dict edges. Zero positives
+    or empty inputs raise loudly: a threshold calibrated on a vacuous pool
+    must never look like a number."""
+    neg = np.asarray(neg_scores)
+    pos = np.asarray(pos_scores)
+    if neg.size == 0:
+        raise ValueError("empty validation-good scores: F1-max threshold would be a silent NaN")
+    if pos.size == 0:
+        raise ValueError("no positive (val-anomaly) scores: F1 on a zero-positive pool is vacuous")
+    s = np.r_[neg, pos]
+    y = np.r_[np.zeros(neg.size), np.ones(pos.size)]
+    cands = np.unique(np.quantile(s, np.linspace(0.01, 0.99, 99)))
+    prec = np.array([(s >= t)[y == 1].sum() / max(1, (s >= t).sum()) for t in cands])
+    rec = np.array([(s >= t)[y == 1].sum() / max(1, (y == 1).sum()) for t in cands])
+    f1 = 2 * prec * rec / np.maximum(1e-9, prec + rec)
+    return float(cands[np.argmax(f1)])
+
+
 def val_good_scores(res):
     """Score Series of one run's validation-good images (glossary: validation-good)."""
     return res[(res.bucket == "val") & (res.subset == "good")].score
