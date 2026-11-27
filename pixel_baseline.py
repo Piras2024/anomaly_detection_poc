@@ -176,20 +176,16 @@ def med_diff_score(img, med, mask, sigma):
 
 
 def region_variant_mask(masks, variant):
-    """The composed scoring mask for the study's variants, from one
-    `region_masks` dict: "faccia" is the inner disc, "anello" the outer ring,
-    "bordi" the ring plus the central-hole bordino (anello | bordino). An
-    unknown variant raises ValueError. The one canonical definition of the
-    variant composition — callers (the notebooks) pass the variant through
-    here instead of hand-composing the masks, so the generations cannot
-    drift apart."""
-    if variant == "faccia":
-        return masks["faccia"]
-    if variant == "anello":
-        return masks["anello"]
-    if variant == "bordi":
-        return masks["anello"] | masks["bordino"]
-    raise ValueError(f"unknown variant {variant!r}: expected 'faccia', 'anello' or 'bordi'")
+    """The composed scoring mask for the study's single variant, from one
+    `region_masks` dict: "anelli" is the union of the two geometric rings,
+    anello_esterno | anello_interno. Any other name — including the retired
+    "faccia", "anello", "bordi" and "bordino" — raises ValueError. The one
+    canonical definition of the variant composition — callers (the notebooks)
+    pass the variant through here instead of hand-composing the masks, so the
+    generations cannot drift apart."""
+    if variant != "anelli":
+        raise ValueError(f"unknown variant {variant!r}: expected 'anelli'")
+    return masks["anello_esterno"] | masks["anello_interno"]
 
 
 def project_masks(row, img, input_size, sigma, r_in=0.85, r_out=1.06,
