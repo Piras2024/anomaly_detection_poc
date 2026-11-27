@@ -1,6 +1,6 @@
 # 04: med-diff baseline notebook + median-template tests onto `anelli`
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 **What to build:** the med-diff callers' move of the spec (`.scratch/anelli-regions-night-config/spec.md`, §Implementation Decisions "Other callers" + §Testing Decisions "Prior art"):
 
