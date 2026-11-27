@@ -1,6 +1,6 @@
 # 07: glossary + supersession notes
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 **What to build:** the documents move of the spec (`.scratch/anelli-regions-night-config/spec.md`, §Implementation Decisions "Documents", §Solution last sentence):
 
