@@ -10,8 +10,9 @@ column raises at load, naming the missing columns.
 
 split_rows(manifest, condition, crop_rects=None) returns the study's buckets
 under the keys train/val/test/gray, transcribing the runner's selection
-exactly — training-good excluding frame-clipped images, validation-good,
-scraps and the gray zone, all restricted to the condition's in-POC rows.
+exactly — training-good excluding frame-clipped images, validation-good plus
+scraps explicitly marked split=val, every other scrap (default test) and the
+gray zone, all restricted to the condition's in-POC rows.
 Returned rows are copies, safe to mutate downstream. When crop rects are
 passed, unmeasured rows (crop_w NaN) receive the condition-fixed rectangle
 (mode "fixed" only) in every bucket — the defensive assert guarantees no NaN
@@ -56,7 +57,10 @@ def split_rows(manifest, condition, crop_rects=None):
     """The study's bucket selection for one condition, transcribed from the
     runner: same rows in, same buckets out. manifest is the framing-augmented
     one (framing.ensure output). Returns {"train", "val", "test", "gray"}
-    DataFrames of copies. With crop_rects, unmeasured rows get the
+    DataFrames of copies. Val holds the validation-good plus scraps explicitly
+    marked split=val; every other scrap (split=test or any mark) keeps
+    flowing to test, so manifests written before the extension produce the
+    same buckets as before. With crop_rects, unmeasured rows get the
     condition-fixed rect in every bucket (the assert guarantees no NaN
     survives) and a FallbackCropWarning names the unmeasured rows of the
     scored buckets val/test/gray — train is fit on, never scored; with
@@ -64,8 +68,8 @@ def split_rows(manifest, condition, crop_rects=None):
     sub = manifest[(manifest.condition == condition) & manifest.in_poc].copy()
     buckets = {
         "train": sub[(sub.subset == "good") & (sub.split == "train") & ~sub.frame_clipped].copy(),
-        "val": sub[(sub.subset == "good") & (sub.split == "val")].copy(),
-        "test": sub[sub.subset == "scrap"].copy(),
+        "val": sub[((sub.subset == "good") | (sub.subset == "scrap")) & (sub.split == "val")].copy(),
+        "test": sub[(sub.subset == "scrap") & (sub.split != "val")].copy(),
         "gray": sub[sub.split == "gray"].copy(),
     }
     if crop_rects is not None:
