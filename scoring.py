@@ -5,30 +5,35 @@ One public function: `score_rows(rows, root, extractor, bank, cfg, poc) ->
 records`. `rows` is one bucket's manifest rows (pandas DataFrame, prep already
 decided); `cfg` is the design entry as it exists (tiling flag, tile_size/
 tile_stride or input_size, rotation, crop); `poc` supplies tile top-k, tile
-pad, score sigma and the global score pooling (score_pool/score_topk;
-duck-typed: only those fields are read). It
+pad, score sigma and the global score pooling (score_pool/score_topk/
+score_toppct; duck-typed: only those fields are read). It
 returns one record per row — plain dicts with keys exactly
 {"row", "score", "cmap", "latency_ms"}: the manifest row, the image score
 (float), the full anomaly map and the latency in ms. The map is ALWAYS
 present — global: the smoothed map at (input_size, input_size); tiled: the
 native-resolution canvas at the loaded image's (H, W) — and the caller
-decides keep or discard. The image score is the max of the smoothed map in
-the global path and the mean of the top-k tile scores in the tiled path
-(cmap.max() coincides with it only for the global map, or tile_topk=1);
-scores.csv stores whatever score the seam put in the record.
+decides keep or discard. The image score is pool_score of the smoothed map
+in the global path (max by default) and the mean of the top-k tile scores
+in the tiled path (cmap.max() coincides with it only for the global map,
+or tile_topk=1); scores.csv stores whatever score the seam put in the
+record.
 
 Latency scope + warmup rule (the one authoritative statement; supersedes the
 scattered copies that lived in runner.py, tiling.py and the tiled per-image
 docstring): latency measures model forward + k-NN scoring + map aggregation
 only — PNG decode, rotation warp, crop, resize and tensor prep are excluded
-(the prep-time rule exemption). A batched forward is attributed evenly across
-its images (forward time / batch size, plus each image's own k-NN +
-map-aggregation time). The FIRST scored image of every `score_rows` call
+(the prep-time rule exemption). Batched forward and batched k-NN + GPU
+upsampling are attributed evenly across their images (time / batch size,
+plus each image's own smoothing time); the loader's batch is size-scaled
+(patchcore.poc_image_loader: 8 @ input_size 1024, ~quadratically smaller for
+larger sizes, 3 @ 1696), so cross-config latency comparisons confound batch
+size. The FIRST scored image of every `score_rows` call
 (one bucket = one call) is warmup and carries NaN latency, in both modes.
 
 Dispatch on cfg["tiling"]: the global path (dataset -> loader -> batched
-forward -> k-NN -> upsample -> smooth -> max) and the tiled path (tiles ->
-batches -> forward -> k-NN -> upsample -> smooth -> canvas max -> top-k) are
+forward -> batched k-NN -> batched upsample -> smooth -> max) and the tiled
+path (tiles -> batches -> forward -> k-NN -> upsample -> smooth -> canvas
+max -> top-k) are
 internal details behind the seam; the tiled per-image function moved here
 from tiling.py and is private.
 
@@ -41,6 +46,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from scipy import ndimage
+from tqdm.auto import tqdm
 
 from framing import crop_of
 from patchcore import DEVICE, poc_image_loader
@@ -48,14 +54,16 @@ from preprocessing import load_frame
 from tiling import make_tile_tensor, tile_keeps, tile_positions
 
 
+@torch.inference_mode()
 def score_rows(rows, root, extractor, bank, cfg, poc):
     """Score one bucket of manifest rows against a memory bank.
 
     Returns a list of records, one per row, in row order: dicts with keys
     exactly {"row", "score", "cmap", "latency_ms"} — the manifest row, the
-    image score (float: the max of the smoothed map in the global path, the
-    mean of the top-k tile scores in the tiled path — the same as cmap.max()
-    only for the global map, or tile_topk=1), the full anomaly map (always
+    image score (float: pool_score of the smoothed map in the global path
+    (max by default), the mean of the top-k tile scores in the tiled path —
+    the same as cmap.max() only for the global map, or tile_topk=1), the
+    full anomaly map (always
     present; global at (input_size, input_size), tiled at the loaded image's
     native (H, W)) and the latency in ms under the module's latency scope +
     warmup rule (see the module docstring). Global and tiled modes dispatch
@@ -73,11 +81,12 @@ def score_rows(rows, root, extractor, bank, cfg, poc):
 
 
 def _score_patch(bank, f_j, out_size, sigma, forward_share_s):
-    """One patch's scoring block, shared by both paths: k-NN distance to the
-    bank -> bilinear upsample to (out_size, out_size) -> gaussian smoothing.
-    Returns (smoothed map, latency seconds attributed to the patch: the
-    batch's forward share plus the patch's own k-NN + upsample + smoothing —
-    the latency-attribution shape of the module rule)."""
+    """One patch's scoring block, tiled path only (the global path batches
+    k-NN + upsampling across the loader batch through bank.score_batch):
+    k-NN distance to the bank -> bilinear upsample to (out_size, out_size)
+    -> gaussian smoothing. Returns (smoothed map, latency seconds attributed
+    to the patch: the batch's forward share plus the patch's own k-NN +
+    upsample + smoothing — the latency-attribution shape of the module rule)."""
     t1 = time.perf_counter()
     m = bank.score_image(f_j)
     m = F.interpolate(torch.from_numpy(m)[None, None], size=(out_size, out_size),
@@ -86,38 +95,95 @@ def _score_patch(bank, f_j, out_size, sigma, forward_share_s):
     return m, forward_share_s + time.perf_counter() - t1
 
 
-def pool_score(m, poc):
+REWEIGHT_NEIGHBORS = 9  # anomalib §2.3 num_neighbors, fixed — not a config knob
+
+
+def pool_score(m, poc, f_j=None, bank=None):
     """Image score from the global anomaly map. max is the single hottest
     pixel (classic, noise-sensitive); topk averages the k hottest pixels and
-    p99 takes the 99th percentile — both survive one noisy patch dominating
-    the image while a real defect, spanning many patches, keeps scoring."""
+    toppct the hottest ceil(score_toppct * map size) pixels (AnomalyDINO
+    mean_top1p semantics) — both survive one noisy patch dominating the image
+    while a real defect, spanning many patches, keeps scoring. reweight
+    reproduces anomalib's contextual reweighting (§2.3) through the bank's
+    two-step search (reweight_support): the hottest patch's backbone
+    embedding finds its NN bank entry and that entry's REWEIGHT_NEIGHBORS
+    support samples, and weight = (1 − softmax(distances from the embedding
+    to those support rows, ascending))[0] scales the hot patch distance (the
+    map max) — a hot patch whose neighborhood the bank covers densely keeps
+    a uniform softmax (weight ≈ 1 − 1/9), an isolated one passes through at
+    full distance. reweight needs the raw feature map f_j (D, h, w) and the
+    bank, which the global path supplies; without them, like for unknown
+    pools, the score falls back to max."""
     if poc.score_pool == "topk":
-        k = max(1, min(int(poc.score_topk), m.size))
-        return float(np.partition(m, -k, axis=None)[-k:].mean())
-    if poc.score_pool == "p99":
-        return float(np.quantile(m, 0.99))
+        return _topk_mean(m, max(1, min(int(poc.score_topk), m.size)))
+    if poc.score_pool == "toppct":
+        return _topk_mean(m, max(1, min(int(np.ceil(poc.score_toppct * m.size)),
+                                        m.size)))
+    if poc.score_pool == "reweight" and f_j is not None and bank is not None:
+        return _reweight_score(m, f_j, bank)
     return float(m.max())
 
 
+def _topk_mean(m, k):
+    """Mean of the k largest values of a flattened map (k already clamped
+    into [1, m.size] by the caller)."""
+    return float(np.partition(m, -k, axis=None)[-k:].mean())
+
+
+def _grid_cell(pos, out_size, grid_size):
+    """Feature-grid cell of an upsampled-map coordinate: the inverse of
+    bilinear align_corners=False ((pos + 0.5) * grid/out − 0.5) rounded to
+    the nearest source node, clamped into the grid."""
+    src = (pos + 0.5) * grid_size / out_size - 0.5
+    return min(grid_size - 1, max(0, int(np.floor(src + 0.5))))
+
+
+def _reweight_score(m, f_j, bank):
+    """anomalib §2.3 contextual reweighting of the map-max score, the spec's
+    two-step recipe: the hottest patch (smoothed-map argmax, mapped back to
+    its feature-grid cell) supplies the backbone embedding; the bank's
+    reweight_support finds that embedding's NN bank entry and the ascending
+    distances from the embedding to the entry's REWEIGHT_NEIGHBORS support
+    samples; weight = (1 − softmax(distances))[0] and the image score is
+    weight × hot patch distance (the map max)."""
+    D, h, w = f_j.shape
+    ys, xs = np.unravel_index(int(np.argmax(m)), m.shape)
+    emb = f_j[:, _grid_cell(ys, m.shape[0], h),
+              _grid_cell(xs, m.shape[1], w)].reshape(1, D)
+    _, d = bank.reweight_support(emb, REWEIGHT_NEIGHBORS)
+    weight = float((1.0 - torch.softmax(d, dim=0))[0])
+    return weight * float(m.max())
+
+
 def _score_rows_global(rows, root, extractor, bank, cfg, poc):
-    """Global path: dataset -> loader -> batched forward -> k-NN -> upsample
-    -> smooth -> max. Batched forwards are attributed evenly across their
-    images (forward time / batch size + each image's own k-NN + map
-    aggregation, via _score_patch). This path only measures: the warmup NaN
-    on the first record is applied once in score_rows."""
+    """Global path: dataset -> loader -> batched forward -> one batched k-NN
+    pass for the whole batch (bank.score_batch) -> batched GPU upsampling ->
+    one host transfer per batch -> per-image gaussian smoothing -> pool.
+    Batched forward and batched k-NN/upsampling are attributed evenly across
+    their images (time / batch size); each image adds its own smoothing time.
+    This path only measures: the warmup NaN on the first record is applied
+    once in score_rows."""
     S = cfg["input_size"]
     loader = poc_image_loader(rows, S, root, rotation=bool(cfg["rotation"]))
     out = []
-    for x, idx in loader:
+    for x, idx in tqdm(loader, desc="score", unit="img", leave=False):
         t0 = time.perf_counter()
         f = extractor(x.to(DEVICE))
         forward_s = time.perf_counter() - t0
+        t1 = time.perf_counter()
+        up = F.interpolate(bank.score_batch(f), size=(S, S), mode="bilinear",
+                           align_corners=False)
+        maps = up[:, 0].contiguous().cpu().numpy()
+        knn_s = time.perf_counter() - t1
         for j in range(f.shape[0]):
-            amap, lat_s = _score_patch(bank, f[j], S, poc.score_sigma,
-                                       forward_s / f.shape[0])
+            t2 = time.perf_counter()
+            m = ndimage.gaussian_filter(maps[j], poc.score_sigma)
+            smooth_s = time.perf_counter() - t2
             r = rows.iloc[int(idx[j])]
-            out.append({"row": r, "score": pool_score(amap, poc), "cmap": amap,
-                        "latency_ms": lat_s * 1000.0})
+            out.append({"row": r, "score": pool_score(m, poc, f_j=f[j], bank=bank),
+                        "cmap": m,
+                        "latency_ms": (forward_s / f.shape[0]
+                                       + knn_s / f.shape[0] + smooth_s) * 1000.0})
     return out
 
 
@@ -127,7 +193,8 @@ def _score_rows_tiled(rows, root, extractor, bank, cfg, poc):
     on the first record is applied once in score_rows."""
     root = Path(root)
     out = []
-    for _, row in rows.iterrows():
+    for _, row in tqdm(rows.iterrows(), total=len(rows), desc="score", unit="img",
+                       leave=False):
         score, canvas, lat_ms = _score_image_tiled(
             extractor, bank, root / row.rel_path, row, cfg,
             tile_topk=poc.tile_topk, pad_px=poc.tile_pad_px,

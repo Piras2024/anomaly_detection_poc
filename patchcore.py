@@ -88,13 +88,18 @@ class PocImageDataset(Dataset):
 
 
 FORWARD_BATCH = 8
+FORWARD_REF_SIZE = 1024  # FORWARD_BATCH is calibrated at this input size
 
 
-def poc_image_loader(rows, input_size, root, rotation=False, batch_size=FORWARD_BATCH):
+def poc_image_loader(rows, input_size, root, rotation=False, batch_size=None):
     """DataLoader over PocImageDataset with the study's canonical batching:
-    FORWARD_BATCH images per forward, in manifest order, no workers. The
-    batch size is a named constant shared by the bank fit and the scoring
-    seam because latency attribution divides the forward time by it."""
+    FORWARD_BATCH images per forward at FORWARD_REF_SIZE, scaled ~quadratically
+    for other input sizes so activation memory stays bounded (8 @ 1024,
+    3 @ 1696), in manifest order, no workers. The batch size is shared by the
+    bank fit and the scoring seam because latency attribution divides the
+    forward time by it."""
+    if batch_size is None:
+        batch_size = max(1, round(FORWARD_BATCH * (FORWARD_REF_SIZE / input_size) ** 2))
     return DataLoader(PocImageDataset(rows, input_size, root, rotation=rotation),
                       batch_size=batch_size, num_workers=0, shuffle=False)
 
@@ -137,6 +142,30 @@ def chunked_cdist_min(a, b, chunk=4096):
     for i in range(0, b.shape[0], chunk):
         mins.append(torch.cdist(a, b[i:i + chunk], compute_mode="use_mm_for_euclid_dist").min(dim=1).values.clamp_min_(0))
     return torch.stack(mins).min(dim=0).values
+
+
+def chunked_cdist_knn(a, b, k=1, chunk=4096):
+    """K smallest euclidean distances of each row of a to all rows of b
+    (ascending) plus the indices of those rows in b, chunked over b so the
+    temporary stays chunk*D. The two bank searches the reweighting runs
+    (MemoryBank.reweight_support) are the only callers: k=1 for the NN-entry
+    index of the hot patch embedding, k=REWEIGHT_NEIGHBORS for that entry's
+    support-row indices. chunked_cdist_min stays the min-only scoring
+    path."""
+    k = max(1, min(int(k), b.shape[0]))
+    best_d, best_i = None, None
+    for i in range(0, b.shape[0], chunk):
+        d = torch.cdist(a, b[i:i + chunk], compute_mode="use_mm_for_euclid_dist").clamp_min_(0)
+        top = d.topk(k, dim=1, largest=False)
+        gi = top.indices + i
+        if best_d is None:
+            best_d, best_i = top.values, gi
+        else:
+            cat_d = torch.cat([best_d, top.values], dim=1)
+            cat_i = torch.cat([best_i, gi], dim=1)
+            top = cat_d.topk(k, dim=1, largest=False)
+            best_d, best_i = top.values, torch.gather(cat_i, 1, top.indices)
+    return best_d, best_i
 
 
 def pool_cap(feat_dim, pool_max, device=None, vram_fraction=0.45):
@@ -425,7 +454,8 @@ class _FeatureStream:
 
 
 class MemoryBank:
-    """Coreset-subsampled patch memory bank with k-NN image scoring."""
+    """Coreset-subsampled patch memory bank with k-NN image scoring and the
+    two-step support search behind the reweighting pool."""
 
     def __init__(self, device=None):
         self.device = device or DEVICE
@@ -480,6 +510,39 @@ class MemoryBank:
         D, h, w = f.shape
         x = f.reshape(D, h * w).T
         return chunked_cdist_min(x, self.bank).reshape(h, w).cpu().numpy()
+
+    @torch.no_grad()
+    def score_batch(self, f, temp_budget=1 << 28):
+        """Batched k-NN scoring: (B, D, h, w) patch features -> raw distance
+        maps (B, 1, h, w) as a GPU tensor — the caller keeps map aggregation
+        on the GPU and does one host transfer per batch instead of one per
+        image. One chunked GEMM pass for all B images' patches (per-row
+        arithmetic identical to score_image); query rows are sliced so the
+        rows x bank fp32 temporary stays under `temp_budget` elements (the
+        full 8 x 128 x 128 batch at input 1024 against a 4096 bank is
+        2.1 GB as one block)."""
+        B, D, h, w = f.shape
+        x = f.permute(0, 2, 3, 1).reshape(B * h * w, D)
+        step = max(1, temp_budget // max(1, self.bank.shape[0]))
+        d = torch.empty(B * h * w, device=x.device, dtype=x.dtype)
+        for i in range(0, x.shape[0], step):
+            d[i:i + step] = chunked_cdist_min(x[i:i + step], self.bank)
+        return d.view(B, 1, h, w)
+
+    @torch.no_grad()
+    def reweight_support(self, flat_emb, k):
+        """Two-step bank search behind anomalib §2.3 contextual reweighting
+        (the spec recipe): step 1, the nearest bank ENTRY of `flat_emb` (a
+        k=1 search); step 2, that entry's k support samples — the k bank
+        rows nearest to the entry, the entry itself among them at distance
+        0. Returns (the entry's bank-row index, the distances from
+        `flat_emb` to the k support rows, ascending) — the distances are
+        measured from the hot patch embedding, not from the entry."""
+        _, nn_i = chunked_cdist_knn(flat_emb, self.bank, k=1)
+        entry = int(nn_i[0, 0])
+        _, sup_i = chunked_cdist_knn(self.bank[entry:entry + 1], self.bank, k=k)
+        d, _ = chunked_cdist_knn(flat_emb, self.bank[sup_i[0]], k=k)
+        return entry, d[0]
 
 
 def save_bank(bank, path):
