@@ -1,22 +1,30 @@
 #!/usr/bin/env python3
 """project_masks tests: CPU only, synthetic pieces, black-box through the
-region_masks -> project_masks seam.
+project_masks seam.
 
-The native masks from `region_masks` for one manifest row (+ its decoded
-prep-time crop) project onto the model's map grid: the non-integer 1696->448
-scaling lands where geometry says (the native disc at (cx, cy) projects to the
-scaled center), the satellite disks carry the margin plus a bleed of at least
-twice the map sigma so smoothed hole-edge values stay excluded, and bordino
-reaches the grid by nearest sampling of the native mask — never [::k] slicing.
-Every assertion is independent oracle arithmetic about the piece geometry.
-No GPU, no dataset, no real images."""
+`project_masks` recomputes BOTH rings geometrically on the model's map grid
+from the same manifest row + decoded prep-time crop `region_masks` reads — no
+native mask dict is ever fed in, so a [::k]-style nearest-sampling disagreement
+cannot exist (the retired bordino path is gone, pinned by a TypeError test).
+The non-integer 1696->448 and 1696->768 (c6) scalings land where geometry says:
+both rings flip at 0.85/1.06 r*s and 0.21/0.27 r*s on every cardinal ray about
+the scaled piece center, a satellite hole inside the inner band drops out of it
+(exclusion applied to every region), and the satellite disks carry the margin
+plus a bleed of at least twice the map sigma so smoothed hole-edge values stay
+excluded. Every assertion is independent oracle arithmetic about the piece
+geometry. No GPU, no dataset, no real images."""
+try:
+    from pytest import raises
+except ImportError:
+    from mini_pytest import raises
+
 import numpy as np
 from scipy import ndimage
 
-from pixel_baseline import project_masks, region_masks
+from pixel_baseline import project_masks
 from pixel_testkit import piece_fixtures
 
-SIZE = 1696                              # native crop side: the 1696->448 case
+SIZE = 1696                              # native crop side
 INPUT = 448
 S = INPUT / SIZE                         # 0.26415... — deliberately non-integer
 CROP = (64, 96, SIZE)                    # crop_x, crop_y, crop_w
@@ -25,59 +33,74 @@ CX = BBOX[0] + BBOX[2] / 2 - CROP[0]     # piece center in crop coords: 856.0
 CY = BBOX[1] + BBOX[2] / 2 - CROP[1]     # 784.0 — 64 px off the crop center
 R = BBOX[2] / 2                          # 640.0
 SIGMA = 4.0                              # the map's gaussian sigma (score_sigma)
+R_IN, R_OUT = 0.85, 1.06
+H_IN, H_OUT = 0.21, 0.27
+
+KEYS = {"anello_esterno", "anello_interno", "satellite"}
 
 manifest_row, piece_image = piece_fixtures(SIZE, CROP, BBOX)
 
 
-def cardinal_points(offset_x, offset_y=0.0):
-    """Map-grid points at +-offset_x / +-offset_y along the axes from the
-    scaled piece center (cx*s, cy*s): the disc is direction-symmetric, so a
-    centering or scaling error shows up as direction-dependent answers."""
-    mcy, mcx = CY * S, CX * S
-    return [(int(round(mcy + offset_y)), int(round(mcx + offset_x))),
-            (int(round(mcy + offset_y)), int(round(mcx - offset_x))),
-            (int(round(mcy + offset_x)), int(round(mcx + offset_y))),
-            (int(round(mcy - offset_x)), int(round(mcx + offset_y)))]
+def cardinal_points(offset, s):
+    """Map-grid points at +-offset along the axes from the scaled piece center
+    (cx*s, cy*s): the rings are direction-symmetric, so a centering or scaling
+    error shows up as direction-dependent answers."""
+    mcy, mcx = CY * s, CX * s
+    return [(int(round(mcy + offset)), int(round(mcx))),
+            (int(round(mcy - offset)), int(round(mcx))),
+            (int(round(mcy)), int(round(mcx + offset))),
+            (int(round(mcy)), int(round(mcx - offset)))]
 
 
-def test_projection_on_non_integer_grid_lands_where_geometry_says():
-    hole_r = 120
-    img = piece_image(holes=[(hole_r, CX + 0.5 * R, CY)])
-    proj = project_masks(region_masks(manifest_row(), img), manifest_row(), img, INPUT, SIGMA)
-    assert set(proj) == {"faccia", "anello", "bordino", "satellite"}
+def check_ring_flips(proj, s):
+    """Both rings flip at their geometry radii about the scaled piece center,
+    +-2 map px on every cardinal ray: anello_interno across h_in*r*s and
+    h_out*r*s, anello_esterno across r_in*r*s and r_out*r*s. A grid centered on
+    the crop center (64 px off natively, ~17 px on the map) or an unscaled
+    [::k] grid fails these boundary points."""
+    for key, lo, hi in (("anello_interno", H_IN * R * s, H_OUT * R * s),
+                        ("anello_esterno", R_IN * R * s, R_OUT * R * s)):
+        for off, inside in ((int(round(lo)) - 2, False), (int(round(lo)) + 2, True),
+                            (int(round(hi)) - 2, True), (int(round(hi)) + 2, False)):
+            for y, x in cardinal_points(off, s):
+                assert bool(proj[key][y, x]) is inside
+
+
+def test_projection_dict_is_exactly_the_two_rings_and_satellite():
+    img = piece_image(holes=[(120, CX + 0.5 * R, CY)])
+    proj = project_masks(manifest_row(), img, INPUT, SIGMA)
+    assert set(proj) == KEYS                # nothing else in it
     for m in proj.values():
         assert m.dtype == bool
-        assert m.shape == (INPUT, INPUT)   # img[::4] of the native 1696 would be 424
-    # The native disc at (CX, CY) projects to the scaled center (cx*s, cy*s):
-    # faccia holds there and flips to anello across 0.85*r*s, then out at
-    # 1.06*r*s, on every cardinal ray. A grid centered on the crop center
-    # (64 px off natively, ~17 px on the map) or an unscaled [::k] grid fails
-    # these boundary points.
-    inner, outer = 0.85 * R * S, 1.06 * R * S
-    assert proj["faccia"][int(round(CY * S)), int(round(CX * S))]
-    for y, x in cardinal_points(int(round(inner)) - 2):
-        assert proj["faccia"][y, x] and not proj["anello"][y, x]
-    for y, x in cardinal_points(int(round(inner)) + 2):
-        assert not proj["faccia"][y, x] and proj["anello"][y, x]
-    for y, x in cardinal_points(int(round(outer)) - 2):
-        assert proj["anello"][y, x] and not proj["faccia"][y, x]
-    for y, x in cardinal_points(int(round(outer)) + 2):
-        assert not proj["faccia"][y, x] and not proj["anello"][y, x]
-    # The satellite hole projects to its scaled center c*s and is excluded
-    # from every region there; the point mirrored across the piece center
-    # stays in faccia.
-    hx, hy = CX + 0.5 * R, CY
-    assert proj["satellite"][int(round(hy * S)), int(round(hx * S))]
-    assert not proj["faccia"][int(round(hy * S)), int(round(hx * S))]
-    assert not proj["anello"][int(round(hy * S)), int(round(hx * S))]
-    assert not proj["bordino"][int(round(hy * S)), int(round(hx * S))]
-    assert proj["faccia"][int(round(CY * S)), int(round((2 * CX - hx) * S))]
+        assert m.shape == (INPUT, INPUT)    # img[::4] of the native 1696 would be 424
+    # The center sits in no ring; a detected hole still projects to its scaled
+    # center and lands in the satellite exclusion.
+    mcy, mcx = int(round(CY * S)), int(round(CX * S))
+    assert not proj["anello_esterno"][mcy, mcx]
+    assert not proj["anello_interno"][mcy, mcx]
+    assert proj["satellite"][mcy, int(round((CX + 0.5 * R) * S))]
+
+
+def test_both_rings_flip_at_the_geometry_radii_on_1696_to_448():
+    # Clean piece: the flip probes are pure ring geometry about the scaled
+    # center (a hole's exclusion disk would swallow the +x inner-edge probe —
+    # satellite interference is the dedicated tests' business).
+    proj = project_masks(manifest_row(), piece_image(), INPUT, SIGMA)
+    check_ring_flips(proj, S)
+
+
+def test_both_rings_flip_at_the_geometry_radii_on_1696_to_768():
+    # The c6 shape: 1696->768, also non-integer — one knob, the same native
+    # geometry re-lands at the scaled coordinates.
+    proj = project_masks(manifest_row(), piece_image(), 768, SIGMA)
+    assert all(m.shape == (768, 768) for m in proj.values())
+    check_ring_flips(proj, 768 / SIZE)
 
 
 def test_bleed_keeps_smoothed_hole_edge_excluded():
     hole_r = 120
     img = piece_image(holes=[(hole_r, CX + 0.5 * R, CY)])
-    proj = project_masks(region_masks(manifest_row(), img), manifest_row(), img, INPUT, SIGMA)
+    proj = project_masks(manifest_row(), img, INPUT, SIGMA)
     hx, hy = (CX + 0.5 * R) * S, CY * S
     plain = (hole_r + 16) * S               # scaled disk edge, bleed-free: ~35.9
     # Oracle value map: exclusion-disk interior high, smoothed with the map's
@@ -94,43 +117,24 @@ def test_bleed_keeps_smoothed_hole_edge_excluded():
     assert not proj["satellite"][y, x]      # disk = margin + 2 sigma bleed, no more
 
 
-def test_bordino_reaches_map_grid_by_nearest_sampling():
-    # Dark bar off-center — its centroid sits beyond the hole-radius filter
-    # ([0.2R, 0.9R]), so it is no satellite — and bright elsewhere: the crop
-    # center misses it, the canonical fallback makes the bar the bordino,
-    # dilation baked in natively.
-    img = piece_image(bars=[(0, 240, 843, 853)])
-    masks = region_masks(manifest_row(), img)
-    proj = project_masks(masks, manifest_row(), img, INPUT, SIGMA)
-    assert not proj["satellite"].any()
-    # Nearest sampling of the native mask, the spec formula pixel for pixel —
-    # a [::k] downsample of the native bordino would be 424 px and disagree.
-    yy, xx = np.mgrid[0:INPUT, 0:INPUT]
-    oracle = masks["bordino"][(yy / S).astype(int), (xx / S).astype(int)]
-    assert np.array_equal(proj["bordino"], oracle)
-    # ...and it lands where geometry says: bar interior and dilation reach on
-    # the map grid, unclamped past the outer ring radius (rr ~855 native px).
-    assert proj["bordino"][int(round(848 * S)), int(round(50 * S))]
-    assert proj["bordino"][int(round(875 * S)), int(round(100 * S))]
-    assert not proj["bordino"][int(round(890 * S)), int(round(100 * S))]
-    assert proj["bordino"][int(round(848 * S)), 1]
+def test_satellite_hole_inside_the_inner_band_is_excluded_from_it():
+    # A hole at 0.24 r — inside the inner band [0.21 r, 0.27 r] and inside the
+    # framing hole-radius filter [0.2 R, 0.9 R] — is excluded from
+    # anello_interno on the map grid (the exclusion applies to every region);
+    # the mirrored point across the piece center stays in.
+    hx, hy = CX + 0.24 * R, CY
+    img = piece_image(holes=[(30, hx, hy)])
+    proj = project_masks(manifest_row(), img, INPUT, SIGMA)
+    assert proj["satellite"][int(round(hy * S)), int(round(hx * S))]
+    assert not proj["anello_interno"][int(round(hy * S)), int(round(hx * S))]
+    assert not proj["anello_esterno"][int(round(hy * S)), int(round(hx * S))]
+    assert proj["anello_interno"][int(round(hy * S)), int(round((2 * CX - hx) * S))]
 
 
-def test_ring_and_satellite_geometry_follow_input_size():
-    hole_r = 120
-    img = piece_image(holes=[(hole_r, CX + 0.5 * R, CY)])
-    masks = region_masks(manifest_row(), img)
-    row = manifest_row()
-    for size in (224, 448):                 # one knob: the same native geometry
-        s = size / SIZE                     # re-lands at the scaled coordinates
-        proj = project_masks(masks, row, img, size, SIGMA)
-        assert all(m.shape == (size, size) for m in proj.values())
-        mcy, mcx = CY * s, CX * s
-        inner = 0.85 * R * s
-        assert proj["faccia"][int(round(mcy)), int(round(mcx))]
-        assert proj["faccia"][int(round(mcy)), int(round(mcx + inner - 2))]
-        assert not proj["faccia"][int(round(mcy)), int(round(mcx + inner + 2))]
-        assert proj["anello"][int(round(mcy)), int(round(mcx + inner + 2))]
-        hole_x, hole_y = (CX + 0.5 * R) * s, CY * s
-        assert proj["satellite"][int(round(hole_y)), int(round(hole_x))]
-        assert not proj["faccia"][int(round(hole_y)), int(round(hole_x))]
+def test_retired_nearest_sampling_path_cannot_come_back():
+    # The masks-first signature is retired: both rings are recomputed from the
+    # geometry on the map grid — no test feeds a native mask dict, and a
+    # [::k]-style nearest-sampling disagreement cannot exist.
+    with raises(TypeError, match="masks"):
+        project_masks(masks={"anello_esterno": None}, row=manifest_row(),
+                      img=piece_image(), input_size=INPUT, sigma=SIGMA)
