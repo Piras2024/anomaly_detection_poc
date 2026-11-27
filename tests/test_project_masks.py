@@ -8,18 +8,16 @@ native mask dict is ever fed in, so a [::k]-style nearest-sampling disagreement
 cannot exist (the retired bordino path is gone, pinned by a TypeError test).
 The non-integer 1696->448 and 1696->768 (c6) scalings land where geometry says:
 both rings flip at 0.85/1.06 r*s and 0.25/0.34 r*s on every cardinal ray about
-the scaled piece center, a satellite hole inside the inner band drops out of it
-(exclusion applied to every region), and the satellite disks carry the margin
-plus a bleed of at least twice the map sigma so smoothed hole-edge values stay
-excluded. Every assertion is independent oracle arithmetic about the piece
-geometry. No GPU, no dataset, no real images."""
+the scaled piece center. The satellite exclusion retired 2026-11-27: the rings
+are geometric and the satellites live outside them — a dark hole inside a band
+stays in it, nothing is excluded. Every assertion is independent oracle
+arithmetic about the piece geometry. No GPU, no dataset, no real images."""
 try:
     from pytest import raises
 except ImportError:
     from mini_pytest import raises
 
 import numpy as np
-from scipy import ndimage
 
 from pixel_baseline import project_masks
 from pixel_testkit import piece_fixtures
@@ -36,7 +34,7 @@ SIGMA = 4.0                              # the map's gaussian sigma (score_sigma
 R_IN, R_OUT = 0.85, 1.06
 H_IN, H_OUT = 0.25, 0.34
 
-KEYS = {"anello_esterno", "anello_interno", "satellite"}
+KEYS = {"anello_esterno", "anello_interno"}
 
 manifest_row, piece_image = piece_fixtures(SIZE, CROP, BBOX)
 
@@ -66,25 +64,21 @@ def check_ring_flips(proj, s):
                 assert bool(proj[key][y, x]) is inside
 
 
-def test_projection_dict_is_exactly_the_two_rings_and_satellite():
-    img = piece_image(holes=[(120, CX + 0.5 * R, CY)])
-    proj = project_masks(manifest_row(), img, INPUT, SIGMA)
-    assert set(proj) == KEYS                # nothing else in it
+def test_projection_dict_is_exactly_the_two_rings():
+    proj = project_masks(manifest_row(), piece_image(), INPUT, SIGMA)
+    assert set(proj) == KEYS                # nothing else in it: no satellite key
     for m in proj.values():
         assert m.dtype == bool
         assert m.shape == (INPUT, INPUT)    # img[::4] of the native 1696 would be 424
-    # The center sits in no ring; a detected hole still projects to its scaled
-    # center and lands in the satellite exclusion.
+    # The center sits in no ring.
     mcy, mcx = int(round(CY * S)), int(round(CX * S))
     assert not proj["anello_esterno"][mcy, mcx]
     assert not proj["anello_interno"][mcy, mcx]
-    assert proj["satellite"][mcy, int(round((CX + 0.5 * R) * S))]
 
 
 def test_both_rings_flip_at_the_geometry_radii_on_1696_to_448():
     # Clean piece: the flip probes are pure ring geometry about the scaled
-    # center (a hole's exclusion disk would swallow the +x inner-edge probe —
-    # satellite interference is the dedicated tests' business).
+    # center.
     proj = project_masks(manifest_row(), piece_image(), INPUT, SIGMA)
     check_ring_flips(proj, S)
 
@@ -97,38 +91,30 @@ def test_both_rings_flip_at_the_geometry_radii_on_1696_to_768():
     check_ring_flips(proj, 768 / SIZE)
 
 
-def test_bleed_keeps_smoothed_hole_edge_excluded():
-    hole_r = 120
-    img = piece_image(holes=[(hole_r, CX + 0.5 * R, CY)])
-    proj = project_masks(manifest_row(), img, INPUT, SIGMA)
-    hx, hy = (CX + 0.5 * R) * S, CY * S
-    plain = (hole_r + 16) * S               # scaled disk edge, bleed-free: ~35.9
-    # Oracle value map: exclusion-disk interior high, smoothed with the map's
-    # sigma — hole-edge values leak ~2 sigma past `plain`, exactly the leak
-    # the bleed rule exists for (margined-only disks would let them through).
-    yy, xx = np.mgrid[0:INPUT, 0:INPUT]
-    amap = ndimage.gaussian_filter((np.hypot(xx - hx, yy - hy) <= plain).astype(float), SIGMA)
-    y = int(round(hy))
-    for dist in (plain + 2, plain + 2 * SIGMA - 2):
-        x = int(round(hx + dist))
-        assert amap[y, x] > 0               # a smoothed hole-edge value lands there
-        assert proj["satellite"][y, x]      # the bleed keeps it excluded
-    x = int(round(hx + plain + 2 * SIGMA + 4))
-    assert not proj["satellite"][y, x]      # disk = margin + 2 sigma bleed, no more
-
-
-def test_satellite_hole_inside_the_inner_band_is_excluded_from_it():
-    # A hole at 0.28 r — inside the inner band [0.25 r, 0.34 r] and inside
-    # the framing hole-radius filter [0.2 R, 0.9 R] — is excluded from
-    # anello_interno on the map grid (the exclusion applies to every region);
-    # the mirrored point across the piece center stays in.
+def test_dark_hole_inside_a_band_is_not_removed_on_the_map_grid():
+    # The satellite exclusion retired (no disks, no bleed): a dark hole at
+    # 0.28 r — inside the inner band [0.25 r, 0.34 r] — stays in
+    # anello_interno on the map grid; the mirrored point across the piece
+    # center stays in too.
     hx, hy = CX + 0.28 * R, CY
-    img = piece_image(holes=[(30, hx, hy)])
-    proj = project_masks(manifest_row(), img, INPUT, SIGMA)
-    assert proj["satellite"][int(round(hy * S)), int(round(hx * S))]
-    assert not proj["anello_interno"][int(round(hy * S)), int(round(hx * S))]
-    assert not proj["anello_esterno"][int(round(hy * S)), int(round(hx * S))]
+    proj = project_masks(manifest_row(), piece_image(holes=[(30, hx, hy)]),
+                         INPUT, SIGMA)
+    assert proj["anello_interno"][int(round(hy * S)), int(round(hx * S))]
     assert proj["anello_interno"][int(round(hy * S)), int(round((2 * CX - hx) * S))]
+
+
+def test_retired_satellite_knobs_cannot_come_back():
+    # The satellite disks and their bleed rule are gone: the retired knobs are
+    # unknown keywords and fail loudly (TypeError naming the knob). Explicit
+    # try/except: mini_pytest's raises cannot flag a missing exception.
+    for retired in ("sat_margin_px", "hole_gray_max", "downscale", "bleed_sigma"):
+        try:
+            project_masks(manifest_row(), piece_image(), INPUT, SIGMA,
+                          **{retired: 1})
+        except TypeError as e:
+            assert retired in str(e), (retired, str(e))
+        else:
+            raise AssertionError(f"retired knob {retired!r} was accepted")
 
 
 def test_retired_nearest_sampling_path_cannot_come_back():

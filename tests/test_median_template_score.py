@@ -111,9 +111,8 @@ def test_region_variants_score_through_region_masks():
     # spot at 0.29 r inside the inner band (75-102 px). Each disc's plateau is
     # exact at its center (radius 12 covers the square kernel's half-diagonal,
     # 11.3 px at sigma=2) and its halo dies 8 px out: ring and spot are 170+
-    # px apart, the bar's halo dies well short of the inner band's edge
-    # (75 px), and every dark feature is sub-area for the satellite filter, so
-    # no exclusion disks appear.
+    # px apart, and the bar's halo dies well short of the inner band's edge
+    # (75 px).
     # The four pins through region_variant_mask(masks, "anelli"): ring-only
     # -> the ring defect's plateau (anello_esterno is in the union), spot-only
     # -> the spot's plateau (anello_interno is in the union), both -> the max
