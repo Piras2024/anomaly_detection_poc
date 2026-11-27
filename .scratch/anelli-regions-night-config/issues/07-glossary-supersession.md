@@ -1,6 +1,6 @@
 # 07: glossary + supersession notes
 
-**Status:** claimed
+**Status:** resolved
 
 **What to build:** the documents move of the spec (`.scratch/anelli-regions-night-config/spec.md`, §Implementation Decisions "Documents", §Solution last sentence):
 
@@ -19,3 +19,13 @@
 **Blocked by:** none.
 
 **Worktree/branch protocol:** see ticket `01-region-set.md` — branch `an/07-glossary-supersession` off `anelli-regions-night-config` in worktree `.worktrees/an-07`; full suite green via `/home/matteopiras/miniconda3/envs/anomaly-poc/bin/python tests/mini_pytest.py tests` (docs-only ticket; run it anyway); merge the integration tip into your branch before reporting.
+
+## Answer
+
+- **Branch:** `an/07-glossary-supersession` (worktree `.worktrees/an-07`), head commit `9849545` — `docs: glossary moves to anello_esterno/anello_interno/anelli; supersession notes on pixel-baseline and patchcore-regionale specs` (claim commit `b0ba2a7`).
+- **Merged:** integration tip `anelli-regions-night-config` merged into the branch — "Already up to date", no conflicts; branch left checked out in the worktree, nothing pushed.
+- **Files touched:**
+  - `GLOSSARY.md` — Regions section moved to the two-ring language: `Faccia` and `Bordino` entries deleted; `Anello` replaced by `anello_esterno` (0.85–1.06 × piece radius); `anello_interno` added (0.21–0.27 × piece radius ≈ 0.85–1.06 × the hole edge at ≈ 0.25 r); `anelli` added (composed variant `anello_esterno | anello_interno`, defined once in `pixel_baseline.region_variant_mask`); `Satellite holes` kept; `_Avoid:_` style kept.
+  - Supersession note (one blockquote line each, pointing at `.scratch/anelli-regions-night-config/spec.md`) prepended to: `.scratch/pixel-baseline/spec.md`, `.scratch/pixel-baseline/issues/01-region-masks.md`, `02-median-template-score.md`, `03-project-masks.md`, `04-notebooks-thin-callers.md`, `.scratch/patchcore-regionale/spec.md`, `.scratch/patchcore-regionale/issues/01-stage-a-1696.md`. Rest of each file untouched; no code or notebook changes.
+- **Test evidence:** `/home/matteopiras/miniconda3/envs/anomaly-poc/bin/python tests/mini_pytest.py tests` from the worktree → **109 passed, 0 failed**.
+- **Deviation:** none.
