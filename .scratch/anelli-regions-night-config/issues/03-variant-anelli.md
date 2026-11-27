@@ -1,6 +1,6 @@
 # 03: variant composition — one composed variant `anelli`
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 **What to build:** the variant-composition change of the spec (`.scratch/anelli-regions-night-config/spec.md`, §Implementation Decisions "Variant composition (module)") in `pixel_baseline.region_variant_mask`, plus its test file rewrite.
 
