@@ -63,6 +63,10 @@ PLAN = [
                                             "tiling": True, "tile_size": 512, "tile_stride": 384}]),
     # E — smoothing: solo scoring, riusa i bank del blocco B seq8k
     ("E seq8k sigma2",    seq(8192, score_sigma=2.0), CORE),
+    # G — punteggi robusti al rumore (pooling della mappa, solo rescoring):
+    # k alla scala del difetto minimo, cosi' uno spike piu' piccolo viene diluito
+    ("G seq4k topk100",   seq(4096, score_pool="topk", score_topk=100), [g("c6", 768, L12)]),
+    ("G seq4k p99",       seq(4096, score_pool="p99"),                  [g("c6", 768, L12)]),
     # F — epoche alte a risoluzione massima (early stop se un'epoca non sostituisce nulla); in fondo perché lunghi
     ("F seq8k e20 1696",  seq(8192, 20),  [g("c4g1696", 1696)]),
     ("F seq8k e50 1696",  seq(8192, 50),  [g("c4g1696", 1696)]),
@@ -120,7 +124,8 @@ df = evaluation.summary_table(RUNS_DIR)
 if len(df):
     df = df[df.run >= NIGHT].reset_index(drop=True)
     extra = [{k: json.load(open(RUNS_DIR / r / "config.json"))["poc"][k]
-              for k in ("coreset_mode", "coreset_size", "coreset_epochs", "score_sigma")} for r in df.run]
+              for k in ("coreset_mode", "coreset_size", "coreset_epochs", "score_sigma",
+                        "score_pool", "score_topk")} for r in df.run]
     df = pd.concat([df, pd.DataFrame(extra)], axis=1)
 df.to_csv(OUT / f"night_{NIGHT}_summary.csv", index=False)
 log(f"{time.strftime('%H:%M:%S')} | fine | summary -> night_{NIGHT}_summary.csv")
