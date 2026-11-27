@@ -7,8 +7,9 @@ native-resolution masks), `median_template` (the canonical median template of
 the training-good), `med_diff_score` (absolute difference from the median
 template, smoothed, aggregated under a mask), `region_variant_mask` (the
 composed scoring mask for the study's single variant: anelli =
-anello_esterno | anello_interno) and `project_masks` (projection of those
-masks onto the model's map grid). Only notebooks and tests import it.
+anello_esterno | anello_interno) and `project_masks` (the same three masks
+recomputed geometrically on the model's map grid — both rings, no native-mask
+input). Only notebooks and tests import it.
 
 The canonical rules encoded here (retiring the drifted in-notebook variants):
 the median template is the per-pixel median of a seeded sample of 32
@@ -191,43 +192,44 @@ def region_variant_mask(masks, variant):
     raise ValueError(f"unknown variant {variant!r}: expected 'faccia', 'anello' or 'bordi'")
 
 
-def project_masks(masks, row, img, input_size, sigma, r_in=0.85, r_out=1.06,
-                  sat_margin_px=16, hole_gray_max=80, fallback_radius=730.0,
-                  downscale=4, bleed_sigma=2.0):
-    """Projected region masks on the model's map grid: the same four-mask dict
+def project_masks(row, img, input_size, sigma, r_in=0.85, r_out=1.06,
+                  h_in=0.21, h_out=0.27, sat_margin_px=16, hole_gray_max=80,
+                  fallback_radius=730.0, downscale=4, bleed_sigma=2.0):
+    """Projected region masks on the model's map grid: the same three-mask dict
     as `region_masks`, shaped (input_size, input_size), for masked PatchCore
-    aggregation. `masks` is the native dict `region_masks` returned for the
-    same row + crop `img`; `sigma` is the map's gaussian smoothing sigma
-    (PocConfig.score_sigma).
+    aggregation. `row` + crop `img` are the same manifest row + decoded
+    prep-time crop `region_masks` reads — no native masks are passed in: both
+    rings are pure geometry, recomputed directly on the map grid (the retired
+    nearest-sampling path is gone). `sigma` is the map's gaussian smoothing
+    sigma (PocConfig.score_sigma).
 
     1696->448 (crop side -> input_size) is not an integer ratio, so nothing is
     downsampled by slicing: the scale s = input_size / crop width re-derives
     the geometry directly on the map grid with scaled parameters —
 
-    - faccia/anello: the ring recomputed in native px about the scaled piece
-      center (a disc at native (cx, cy) lands at (cx*s, cy*s));
+    - anello_esterno / anello_interno: each ring recomputed about the scaled
+      piece center (a disc at native (cx, cy) lands at (cx*s, cy*s)) — the
+      outer between r_in and r_out of the piece radius, the inner between
+      h_in and h_out;
     - satellite: one exclusion disk per detected hole, center c*s, radius
       (r_hole + sat_margin_px)*s plus a bleed of bleed_sigma * sigma (default
       2, the approved minimum: the map's gaussian smears hole-edge values
-      about 2 sigma past the disk edge, and they must stay excluded);
-    - bordino: nearest sampling of the native mask onto the map grid — the
-      dilation is baked in natively, no scaled-parameter recomputation.
+      about 2 sigma past the disk edge, and they must stay excluded).
 
     The satellite exclusion is applied to every region mask, as natively. Knob
     defaults are the canonical constants of `region_masks`."""
     h, w = img.shape
     s = input_size / w
     cx, cy, r = _piece_center(row, w, h, fallback_radius)
-    yy, xx = np.mgrid[0:input_size, 0:input_size]
-    rr = np.hypot(xx - cx * s, yy - cy * s) / s
-    faccia = rr <= r_in * r
-    anello = (rr >= r_in * r) & (rr <= r_out * r)
     satellite = _disk_union(
         (input_size, input_size),
         [(fx * s, fy * s, (r_hole + sat_margin_px) * s + bleed_sigma * sigma)
          for fx, fy, r_hole
          in _satellite_holes(img, cx, cy, r, hole_gray_max, downscale)])
-    ny, nx = (yy / s).astype(int), (xx / s).astype(int)
-    bordino = masks["bordino"][ny, nx]
-    return {"faccia": faccia & ~satellite, "anello": anello & ~satellite,
-            "bordino": bordino & ~satellite, "satellite": satellite}
+    yy, xx = np.mgrid[0:input_size, 0:input_size]
+    rr = np.hypot(xx - cx * s, yy - cy * s) / s
+    anello_esterno = (rr >= r_in * r) & (rr <= r_out * r)
+    anello_interno = (rr >= h_in * r) & (rr <= h_out * r)
+    return {"anello_esterno": anello_esterno & ~satellite,
+            "anello_interno": anello_interno & ~satellite,
+            "satellite": satellite}
