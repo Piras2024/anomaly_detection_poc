@@ -1,6 +1,6 @@
 # 06: regional notebook — two rings, three scores, one design knob
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 **What to build:** the regional-notebook change of the spec (`.scratch/anelli-regions-night-config/spec.md`, §Implementation Decisions "Notebook scored set", "Notebook QC and check", "Method configuration (notebook)", "Rerun protocol") in `patchcore_regionale.ipynb`. Notebook prose is Italian (house style). Keep `scoring.score_rows`, `evaluation`, `plots.score_distributions`, `runner` untouched (module surface already covers everything).
 
