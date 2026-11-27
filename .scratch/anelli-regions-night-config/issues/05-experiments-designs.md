@@ -1,6 +1,6 @@
 # 05: experiments notebook — `anelli` calls + night design entries registered
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **What to build:** the experiments-notebook move of the spec (`.scratch/anelli-regions-night-config/spec.md`, §Implementation Decisions "Other callers", §Solution "The other notebooks and the domain documents move to the same language") in `run_experiments.ipynb`. Source edits only — **historical printed outputs stay untouched** (do not execute, do not clear outputs).
 
@@ -15,3 +15,14 @@
 **Worktree/branch protocol:** see ticket `01-region-set.md` — branch `an/05-experiments-designs` off `anelli-regions-night-config` in worktree `.worktrees/an-05`; full suite green via `/home/matteopiras/miniconda3/envs/anomaly-poc/bin/python tests/mini_pytest.py tests` (no test file changes expected — this is a notebook-only ticket; run the suite anyway to prove no module broke); merge the integration tip into your branch before reporting.
 
 Provenance numbers come from `poc_output/night_20261126_224213_summary.csv` and spec §Implementation Decisions "Method configuration (notebook)".
+
+## Answer
+
+- **Branch:** `an/05-experiments-designs` (worktree `.worktrees/an-05`), head `9eb438d` — `git merge anelli-regions-night-config` = "Already up to date" (integration tip `a43e6e7` is the branch point), no conflicts; branch left checked out. Not merged into the integration branch, not pushed.
+- **Commits:** `32a0b39` (claim), `9eb438d` (notebook edits).
+- **What changed** — `run_experiments.ipynb` only, source edits via a json script (structure preserved; all historical outputs byte-for-byte untouched, nothing executed, nothing cleared). Three cells:
+  - **Cell 3 (knobs):** the two active entries `c4notiles` and `c491690rotation` move to comments in place (retired-as-history house style); the two night designs registered as commented entries with provenance annotations — `c6` (AUROC 0.8992, run 20261127_010712, bank `bank_forate_c6_07edc3f3.pt`) with the full trap spelled out: its night recipe was sequential coreset 4096, the notebook's shared `POC` (coreset_size=8192) does NOT reproduce it, `runner.run_design` passes one `poc` to every entry and design entries cannot carry a coreset override (`validate_design` rejects unknown keys; runner untouched) — a rerun here would refit a non-night 8192 bank under the c6 name; the rescore-only trial lives in `patchcore_regionale.ipynb`. `c4g1696` (recall_ammaccatura 0.525, run 20261127_020540, bank `bank_forate_c4g1696_82e998bd.pt`) annotated with: sequential 8192 coincides with this notebook's `POC`, so a rerun cache-hits the night bank, no refit. The active `RUN_DESIGN` list ends up empty → a rerun prints "no experiments in design" and writes nothing.
+  - **Cell 22 (markdown):** the retired-bordino note no longer claims the canonical bordino lives in `pixel_baseline.region_masks` (deleted by ticket 01); it now points to the two geometric rings and variant `anelli` = `anello_esterno` | `anello_interno`.
+  - **Cell 23 (classic baseline):** `score_row` default variant `"bordi"` → `"anelli"`; docstring rewritten ('anelli' = `anello_esterno | anello_interno`, satelliti esclusi); scoring loop `for v in ["anello", "bordi"]` → `for v in ["anelli"]`. Cell 24 follows via the default (untouched).
+- **Evidence:** edited notebook `json.load`s clean, knobs cell compiles and its active `RUN_DESIGN` evals to `[]`, cell 23 compiles. Full suite `/home/matteopiras/miniconda3/envs/anomaly-poc/bin/python tests/mini_pytest.py tests` → **108 passed, 5 failed** — exactly the known suite state (4 × `tests/test_project_masks.py` ticket 02, 1 × `tests/test_median_template_score.py` ticket 04); no test file touched, no test's status changed.
+- **Deviation from the ticket:** one judgment call — cell 22's markdown updated beyond the strict `score_row`/loop edits, since its claim ("il bordino canonico è in `pixel_baseline.region_masks`") became false with ticket 01 and the ticket moves the whole 21–23 section to the new language. The pre-night commented `c6` matrix entry kept as history next to the newly annotated night entry (identical dicts, distinct roles).
