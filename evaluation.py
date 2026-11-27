@@ -9,7 +9,8 @@ per-defect-family recall at the threshold, empirical FPR, latency
 (median/p95 over warm scoring passes).
 
 Runs live in poc_output/runs/{timestamp}_{condition}_{config}/ with
-scores.csv + metrics.json; `summary_table` rebuilds the cross-run summary
+scores.csv + metrics.json; `latest_run_dir` picks a run dir by anchored
+{condition}_{config} match and `summary_table` rebuilds the cross-run summary
 from those files.
 
 Import-safe: no module-level side effects.
@@ -40,6 +41,72 @@ def threshold(val_scores, fpr_target, rule="quantile"):
     raise ValueError(f"unknown rule {rule!r}; use 'quantile' or 'rank'")
 
 
+# gray_zone_report exposes a `threshold` parameter of its own, so the quantile
+# rule it defaults to must keep a shadow-free name.
+_quantile_rule_threshold = threshold
+
+
+def _pool(neg_scores, pos_scores):
+    """Pooled (y, s) arrays for one good-vs-anomaly question: y = 0 for the
+    negatives and 1 for the positives, s the scores concatenated in the same
+    order — the one place the metric code pools neg/pos score arrays."""
+    neg, pos = np.asarray(neg_scores), np.asarray(pos_scores)
+    return np.r_[np.zeros(neg.size), np.ones(pos.size)], np.r_[neg, pos]
+
+
+def _f1_curve(y, s):
+    """F1 over the candidate grid the run metrics use: the deduplicated 1-99%
+    quantiles of the pooled scores s, precision/recall at each candidate under
+    the reject-at-s >= t rule. Returns (candidates, f1) — f1max_threshold and
+    evaluate_run share the grid and the F1 arithmetic through this one place."""
+    cands = np.unique(np.quantile(s, np.linspace(0.01, 0.99, 99)))
+    prec = np.array([(s >= t)[y == 1].sum() / max(1, (s >= t).sum()) for t in cands])
+    rec = np.array([(s >= t)[y == 1].sum() / max(1, (y == 1).sum()) for t in cands])
+    return cands, 2 * prec * rec / np.maximum(1e-9, prec + rec)
+
+
+def f1max_threshold(neg_scores, pos_scores):
+    """Operating threshold maximizing F1 on the candidate grid the run metrics
+    use: the 1-99% quantiles of the pooled scores (negatives + positives),
+    deduplicated — the same construction as evaluate_run's internal grid.
+    Negatives are the validation-good scores, positives the val anomalies as
+    one generic class; an image is rejected at s >= t. Returns the unrounded
+    argmax threshold; rounding stays at the metric-dict edges. Zero positives
+    or empty inputs raise loudly: a threshold calibrated on a vacuous pool
+    must never look like a number."""
+    neg = np.asarray(neg_scores)
+    pos = np.asarray(pos_scores)
+    if neg.size == 0:
+        raise ValueError("empty validation-good scores: F1-max threshold would be a silent NaN")
+    if pos.size == 0:
+        raise ValueError("no positive (val-anomaly) scores: F1 on a zero-positive pool is vacuous")
+    y, s = _pool(neg, pos)
+    cands, f1 = _f1_curve(y, s)
+    return float(cands[np.argmax(f1)])
+
+
+def recalibrate_f1max(res):
+    """Gate metrics for one run's scores DataFrame recalibrated under the
+    F1-max operating rule (merged-spec: the per-condition baselines re-judged
+    on the same rule as the merged run, no rerun). Negatives are the
+    validation-good scores, positives ALL scraps as one generic class — defect
+    tags are ignored, so the gate answers good-vs-anything-abnormal. The
+    threshold comes from f1max_threshold on the same candidate grid as the
+    run metrics; an image is rejected at s >= t. Returns threshold, empirical
+    FPR on val-good, generic scrap recall and image AUROC at that threshold,
+    rounded like the run metrics dicts (4 decimals, recall 3). Pure: a scores
+    frame in, a dict out, no file I/O; a run without val-good or without
+    scraps raises through f1max_threshold instead of returning vacuous
+    numbers."""
+    val = val_good_scores(res)
+    scrap = res[res.subset == "scrap"]
+    thr = f1max_threshold(val, scrap.score)
+    y, s = _pool(val, scrap.score)
+    return dict(threshold=round(thr, 4), fpr=round(float((val >= thr).mean()), 4),
+                recall=round(float((scrap.score >= thr).mean()), 3),
+                auroc=round(float(roc_auc_score(y, s)), 4))
+
+
 def val_good_scores(res):
     """Score Series of one run's validation-good images (glossary: validation-good)."""
     return res[(res.bucket == "val") & (res.subset == "good")].score
@@ -53,13 +120,9 @@ def evaluate_run(res, fpr_target=0.02, rule="quantile"):
     scrap = res[res.subset == "scrap"]
     thr = threshold(val, fpr_target, rule)
     fpr = float((val >= thr).mean())
-    y = np.r_[np.zeros(len(val)), np.ones(len(scrap))]
-    s = np.r_[val, scrap.score]
+    y, s = _pool(val, scrap.score)
     recall = scrap.groupby("defect").score.apply(lambda x: float((x >= thr).mean())).to_dict()
-    cands = np.unique(np.quantile(s, np.linspace(0.01, 0.99, 99)))
-    prec = np.array([(s >= t)[y == 1].sum() / max(1, (s >= t).sum()) for t in cands])
-    rec = np.array([(s >= t)[y == 1].sum() / max(1, (y == 1).sum()) for t in cands])
-    f1 = 2 * prec * rec / np.maximum(1e-9, prec + rec)
+    cands, f1 = _f1_curve(y, s)
     lat = res.latency_ms.dropna()
     return dict(threshold=round(thr, 4), fpr=round(fpr, 4),
                 auroc=round(float(roc_auc_score(y, s)), 4),
@@ -91,6 +154,79 @@ def go_no_go(metrics, auroc_min=0.95, recall_min=0.90, fpr_max=0.02):
         verdicts[k] = verdict(metrics[k], metrics[k] >= recall_min)
     verdicts["fpr"] = verdict(metrics["fpr"], metrics["fpr"] <= fpr_max)
     return verdicts
+
+
+def merged_go_no_go(res, merged_threshold, baselines, auroc_tol=0.02):
+    """Go/no-go verdicts for the merged run against the recalibrated
+    per-condition baselines (merged spec: one bank judged at one F1-max
+    operating threshold).
+
+    res is the merged run's scores DataFrame carrying the source_condition
+    column the notebook keeps; merged_threshold is the merged F1-max operating
+    threshold (f1max_threshold on the merged val pool); baselines maps source
+    condition to its recalibrate_f1max dict. Per condition: FPR on that
+    condition's merged val-good and generic recall over that condition's
+    scraps — all scraps as one generic class, no per-defect recall anywhere —
+    judged not worse than the baseline, each verdict carrying its observed
+    value and the baseline alongside so an audit shows what failed. The
+    explicit success criterion compares the merged image AUROC — val-good
+    negatives vs all-scraps positives, the same definition as the baselines' —
+    against the best per-condition baseline AUROC within auroc_tol. The
+    overall verdict is "GO" only when every per-condition verdict and the
+    success criterion pass, else "NO-GO" (the plan is to keep two models).
+    Observed values are rounded like the metric dicts (FPR 4, recall 3, AUROC
+    4); verdicts compare unrounded. No baselines, or an empty val-good/scrap
+    pool for a baseline condition, raises loudly instead of passing vacuously."""
+    if not baselines:
+        raise ValueError("no baselines to judge the merged run against")
+    y, s = _pool(val_good_scores(res), res[res.subset == "scrap"].score)
+    auroc = float(roc_auc_score(y, s))
+    per_condition, not_worse = {}, True
+    for cond, base in baselines.items():
+        per_cond = res[res.source_condition == cond]
+        neg = per_cond[(per_cond.bucket == "val") & (per_cond.subset == "good")].score
+        pos = per_cond[per_cond.subset == "scrap"].score
+        if len(neg) == 0 or len(pos) == 0:
+            raise ValueError(f"empty merged pool for source condition {cond}: "
+                             "FPR/recall at the merged threshold would be vacuous")
+        fpr = float((neg >= merged_threshold).mean())
+        recall = float((pos >= merged_threshold).mean())
+        fpr_ok, recall_ok = fpr <= base["fpr"], recall >= base["recall"]
+        not_worse = not_worse and fpr_ok and recall_ok
+        per_condition[cond] = {
+            "fpr": {"verdict": "PASS" if fpr_ok else "FAIL",
+                    "observed": round(fpr, 4), "baseline": base["fpr"]},
+            "recall": {"verdict": "PASS" if recall_ok else "FAIL",
+                       "observed": round(recall, 3), "baseline": base["recall"]}}
+    best = max(b["auroc"] for b in baselines.values())
+    success_ok = auroc >= best - auroc_tol
+    return {"per_condition": per_condition,
+            "success": {"verdict": "PASS" if success_ok else "FAIL",
+                        "observed": round(auroc, 4), "baseline": best},
+            "verdict": "GO" if not_worse and success_ok else "NO-GO"}
+
+
+def latest_run_dir(runs_dir, condition, config):
+    """Newest run dir under runs_dir for one (condition, config) pair,
+    anchored: run dirs are named {stamp}_{condition}_{config}
+    (runner.new_run_dir, stamp YYYYMMDD_HHMMSS), so the leading stamp is
+    stripped and the remainder must equal {condition}_{config} exactly, to the
+    end of the name — a later-stamped non_forate_c6 dir can never be picked
+    when the forate c6 baseline is asked for, and config names keep their
+    underscores (c4notiled_nonforate). Returns the max-stamp match; files,
+    non-run dirs and nothing matching at all raise loudly instead of silently
+    picking a wrong run. Read-only."""
+    wanted = f"{condition}_{config}"
+    matches = []
+    for p in Path(runs_dir).iterdir():
+        stamp_date, stamp_time, rest = p.name.split("_", 2)
+        if (p.is_dir() and len(stamp_date) == 8 and stamp_date.isdigit()
+                and len(stamp_time) == 6 and stamp_time.isdigit()
+                and rest == wanted):
+            matches.append(p)
+    if not matches:
+        raise ValueError(f"no run dir for {condition}/{config} under {runs_dir}")
+    return max(matches, key=lambda p: p.name)
 
 
 def summary_table(runs_dir):
@@ -128,14 +264,17 @@ def resb_sensitivity(res, fpr_target=0.02, manifest=None):
                        for d, s in scrap.groupby("defect").score}}
 
 
-def gray_zone_report(res, fpr_target=0.02):
-    """Borderline/gray-zone images above the good threshold for one run.
-    Returns None when the run has no gray bucket."""
+def gray_zone_report(res, fpr_target=0.02, threshold=None):
+    """Borderline/gray-zone images above the good threshold for one run: by
+    default the validation-good quantile threshold at fpr_target, or — when an
+    operating threshold is passed as threshold (e.g. the merged F1-max one) —
+    that value used directly, skipping the quantile rule. Returns None when
+    the run has no gray bucket."""
     gray = res[res.split == "gray"]
     if len(gray) == 0:
         return None
-    val = val_good_scores(res)
-    thr = threshold(val, fpr_target)
+    thr = (_quantile_rule_threshold(val_good_scores(res), fpr_target)
+           if threshold is None else float(threshold))
     flagged = gray[gray.score >= thr]
     return {"total": len(gray), "flagged": len(flagged), "threshold": thr,
             "paths": [Path(p).name for p in flagged.rel_path]}

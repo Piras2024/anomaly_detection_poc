@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Manifest intake: the read-side owner of the manifest-reading ritual and of
-the study's bucket selection.
+"""Manifest intake: the read-side owner of the manifest-reading ritual, of
+the study's bucket selection and of the merged pseudo-condition builder.
 
 load_manifest(root) reads {root}/poc_output/manifest.csv with the
 sentinel-preserving flag (keep_default_na=False), re-parses the in-POC column
@@ -10,8 +10,9 @@ column raises at load, naming the missing columns.
 
 split_rows(manifest, condition, crop_rects=None) returns the study's buckets
 under the keys train/val/test/gray, transcribing the runner's selection
-exactly — training-good excluding frame-clipped images, validation-good,
-scraps and the gray zone, all restricted to the condition's in-POC rows.
+exactly — training-good excluding frame-clipped images, validation-good plus
+scraps explicitly marked split=val, every other scrap (default test) and the
+gray zone, all restricted to the condition's in-POC rows.
 Returned rows are copies, safe to mutate downstream. When crop rects are
 passed, unmeasured rows (crop_w NaN) receive the condition-fixed rectangle
 (mode "fixed" only) in every bucket — the defensive assert guarantees no NaN
@@ -19,6 +20,15 @@ crop_w survives — and a FallbackCropWarning names, by rel_path and per
 condition, exactly the affected images that will be scored on the fallback
 (the scored buckets val/test/gray; train rows are fit on, never scored); with
 crop_rects=None rows pass through untouched.
+
+build_merged_manifest(manifest, seed=42) builds the merged pseudo-condition
+(spec: one study out of forate + non_forate) purely in memory: in-POC rows of
+both conditions copied with condition 'merged' and rewritten split fields —
+val-good by explicit tray names, every other good to train (frame-clipped
+exclusion stays with split_rows' prep-time rule), scraps stratified 50/50
+between val and test by source condition x defect tag, borderline unchanged —
+ending in the loud bucket-count asserts so a routing mistake fails at build
+time instead of silently skewing the experiment.
 
 Read-side only: the two manifest writers stay frozen and keep their own
 column lists by design."""
@@ -56,7 +66,10 @@ def split_rows(manifest, condition, crop_rects=None):
     """The study's bucket selection for one condition, transcribed from the
     runner: same rows in, same buckets out. manifest is the framing-augmented
     one (framing.ensure output). Returns {"train", "val", "test", "gray"}
-    DataFrames of copies. With crop_rects, unmeasured rows get the
+    DataFrames of copies. Val holds the validation-good plus scraps explicitly
+    marked split=val; every other scrap (split=test or any mark) keeps
+    flowing to test, so manifests written before the extension produce the
+    same buckets as before. With crop_rects, unmeasured rows get the
     condition-fixed rect in every bucket (the assert guarantees no NaN
     survives) and a FallbackCropWarning names the unmeasured rows of the
     scored buckets val/test/gray — train is fit on, never scored; with
@@ -64,8 +77,8 @@ def split_rows(manifest, condition, crop_rects=None):
     sub = manifest[(manifest.condition == condition) & manifest.in_poc].copy()
     buckets = {
         "train": sub[(sub.subset == "good") & (sub.split == "train") & ~sub.frame_clipped].copy(),
-        "val": sub[(sub.subset == "good") & (sub.split == "val")].copy(),
-        "test": sub[sub.subset == "scrap"].copy(),
+        "val": sub[((sub.subset == "good") | (sub.subset == "scrap")) & (sub.split == "val")].copy(),
+        "test": sub[(sub.subset == "scrap") & (sub.split != "val")].copy(),
         "gray": sub[sub.split == "gray"].copy(),
     }
     if crop_rects is not None:
@@ -85,3 +98,87 @@ def split_rows(manifest, condition, crop_rects=None):
                           f"the condition-fixed fallback crop: {', '.join(named)}",
                           FallbackCropWarning, stacklevel=2)
     return buckets
+
+
+MERGED_CONDITION = "merged"
+
+# Explicit val-good tray names per source condition (spec, seed-independent):
+# a val tray goes to val whole, every other good goes to train.
+MERGED_VAL_TRAYS = {"forate": ("AR230524155335", "AR230505145703"),
+                    "non_forate": ("AR230524155335", "AR230613095134",
+                                   "AR231025104259", "AR231025122859",
+                                   "AR230524153008")}
+
+# Loud-assert pins (spec, verified on the real data): val-good per condition
+# and the merged bucket counts the notebook must see — a routing mistake or a
+# drifted dataset fails here, loudly, instead of silently skewing the metrics.
+MERGED_VAL_GOOD = {"forate": 263, "non_forate": 397}
+MERGED_EXPECTED_COUNTS = {"train_good": 989, "val_good": 660, "val_anomaly": 151,
+                          "test_anomaly": 151, "gray": 41}
+
+
+def bucket_counts(buckets):
+    """The merged spec's bucket-count dict for one split_rows result: training
+    rows, val-good vs val-anomaly, test anomalies and the gray zone — built in
+    one place so the builder's loud assert and the notebook's spec check
+    compare the very same counts against MERGED_EXPECTED_COUNTS."""
+    return {"train_good": len(buckets["train"]),
+            "val_good": int((buckets["val"].subset == "good").sum()),
+            "val_anomaly": int((buckets["val"].subset == "scrap").sum()),
+            "test_anomaly": len(buckets["test"]),
+            "gray": len(buckets["gray"])}
+
+
+def build_merged_manifest(manifest, seed=42):
+    """The merged pseudo-condition manifest: the in-POC rows of both studies
+    copied in memory with condition 'merged' — no file moved, nothing written
+    to disk, the input manifest never mutated. Good images of the explicit
+    MERGED_VAL_TRAYS (selected per source condition — the tray name
+    AR230524155335 exists in both studies) go to val whole, every other good
+    to train. Scraps are split per-image 50/50 between val and test,
+    stratified by source condition x defect tag (groupby + sample with
+    random_state=seed — the tag drives the stratification only, the metrics
+    read one generic anomaly class); odd-sized groups alternate ceil/floor
+    val shares in sorted (condition, defect) order, so every group's val
+    share stays within half an image of a true 50/50 while the pooled split
+    lands exactly on 151/151 for the study's scrap counts. Deterministic at
+    seed 42. Crop/framing columns are copied through unchanged (merged rows
+    score with their source condition's measured crop).
+
+    Ends with the loud asserts: val-good per condition (MERGED_VAL_GOOD) and
+    the MERGED_EXPECTED_COUNTS bucket counts — evaluated through split_rows,
+    the same selection the notebook scores with — so a routing mistake or a
+    drifted dataset fails at build time instead of skewing the experiment."""
+    sub = manifest[manifest.in_poc & manifest.condition.isin(set(MERGED_VAL_TRAYS))].copy()
+    is_val_good = pd.Series(False, index=sub.index)
+    for cond, trays in MERGED_VAL_TRAYS.items():
+        is_val_good |= (sub.condition == cond) & (sub.subset == "good") & sub.tray.isin(trays)
+    sub.loc[is_val_good, "split"] = "val"
+    sub.loc[(sub.subset == "good") & ~is_val_good, "split"] = "train"
+    for cond, n_expected in MERGED_VAL_GOOD.items():
+        observed = int(is_val_good[sub.condition == cond].sum())
+        assert observed == n_expected, (
+            f"merged val-good for {cond}: observed {observed}, expected {n_expected} "
+            f"(explicit val trays: {', '.join(MERGED_VAL_TRAYS[cond])})")
+
+    is_scrap = sub.subset == "scrap"
+    val_idx, odd_seen = [], 0
+    for _, group in sub[is_scrap].groupby(["condition", "defect"], sort=True):
+        n = len(group)
+        n_val = n // 2
+        if n % 2:
+            n_val += 1 - odd_seen % 2  # odd groups alternate ceil, floor
+            odd_seen += 1
+        val_idx.extend(group.sample(n=n_val, random_state=seed).index)
+    in_val = pd.Series(sub.index.isin(val_idx), index=sub.index)
+    sub.loc[is_scrap & in_val, "split"] = "val"
+    sub.loc[is_scrap & ~in_val, "split"] = "test"
+    sub["condition"] = MERGED_CONDITION
+    merged = sub.reset_index(drop=True)
+
+    buckets = split_rows(merged, MERGED_CONDITION)
+    observed_counts = bucket_counts(buckets)
+    assert observed_counts == MERGED_EXPECTED_COUNTS, (
+        f"merged bucket counts off spec: observed {observed_counts}, "
+        f"expected {MERGED_EXPECTED_COUNTS}")
+    return merged
