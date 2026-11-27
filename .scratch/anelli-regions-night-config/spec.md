@@ -173,3 +173,12 @@ only, no refit. The other notebooks and the domain documents move to the same la
 - Latency expectation after the switch: c6 ≈ 30 ms/imagen median, c4g1696 ≈ 120 ms —
   both rescore-only; the bank assert failure is the expected symptom of any recipe
   drift, not a bug to fix.
+
+## Comments
+
+**2026-11-27 — emendamento calibrazione (post mask-check su dati veri):** la banda
+di `anello_interno` passa da `h_in=0.21, h_out=0.27` a **`h_in=0.235, h_out=0.265`**
+= [0.94, 1.06] × il bordo del foro misurato (0.250 r, p5–p95 0.246–0.254 su 213
+val-good forate): quasi tutta superficie, piccola coda nel vuoto. Motivo: con
+[0.85, 1.06] × il bordo il ~40 % dei pixel della banda cadeva dentro il foro
+(l'anello "galleggiava" nello spazio vuoto). Ticket: `issues/08-band-recalibration.md`.
