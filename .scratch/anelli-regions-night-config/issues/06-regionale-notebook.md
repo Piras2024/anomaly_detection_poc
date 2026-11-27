@@ -1,6 +1,6 @@
 # 06: regional notebook — two rings, three scores, one design knob
 
-**Status:** claimed
+**Status:** resolved
 
 **What to build:** the regional-notebook change of the spec (`.scratch/anelli-regions-night-config/spec.md`, §Implementation Decisions "Notebook scored set", "Notebook QC and check", "Method configuration (notebook)", "Rerun protocol") in `patchcore_regionale.ipynb`. Notebook prose is Italian (house style). Keep `scoring.score_rows`, `evaluation`, `plots.score_distributions`, `runner` untouched (module surface already covers everything).
 
@@ -29,3 +29,25 @@
 **Blocked by:** 01, 02, 03 (all three module seams).
 
 **Worktree/branch protocol:** see ticket `01-region-set.md` — branch `an/06-regionale-notebook` off `anelli-regions-night-config` in worktree `.worktrees/an-06`; full suite green via `/home/matteopiras/miniconda3/envs/anomaly-poc/bin/python tests/mini_pytest.py tests`; merge the integration tip into your branch before reporting.
+
+## Answer
+
+**Branch:** `an/06-regionale-notebook` in `.worktrees/an-06`, left checked out. Commits: `8fe78a2` (claim) → `30496da` (notebook change) → `7910708` (merge of integration tip `a55a26e`, clean, no conflicts) → this commit (ticket close). Not merged into the integration branch, not pushed.
+
+**What changed** (all 7 ticket points, in `patchcore_regionale.ipynb` only, source edited via a python json script, structure and cell count preserved):
+
+1. **One design knob (cell 3):** `BANK_CFG`/`CFG`/`HOLE_DILATION`/`EXPECTED_HOLES` replaced by the `DESIGNS` dict (`c6` 768/L1+L2/coreset 4096 → bank `bank_forate_c6_07edc3f3.pt`; `c4g1696` 1696/L2+L3/coreset 8192 → bank `bank_forate_c4g1696_82e998bd.pt`), `DESIGN_CFG = "c6"` default, `POC` derives `coreset_size` from the design with a comment pinning `coreset_epochs=5` / `score_sigma=4.0` as PocConfig defaults = night values; `TOPK_MAP` rule unchanged (47 @ 768, 229 @ 1696); `MASK_KW` gains `h_in`/`h_out`, loses the dilation knob. `c4notiles` is gone.
+2. **Bank load (cell 5):** the night bank is loaded **pinned by name** (the retired newest-mtime glob's failure mode is documented in a comment), the recipe-vs-config `expect` assert kept as the guard; the reference-run lookup globs `*_{CONDITION}_{DESIGN_CFG}` (finds the night runs). No refit anywhere.
+3. **Scored set (cells 7, 16, 17):** exactly three columns — `max`, `masked_topk` (top-`TOPK_MAP` mean inside the valid mask = `pixel_baseline.region_variant_mask(m, "anelli")`, never hand-composed), `region_anelli` (max inside the same mask; empty-mask fallbacks as today: whole-map values / map min, counted via `valid_empty`). `VARIANTS = ["max", "masked_topk", "region_anelli"]`; `masked_max` and the per-region columns are gone; the FPR sweep moved to the headline `region_anelli`; `OVERLAY_VARIANT = CONFOUND_VARIANT = "region_anelli"`.
+4. **QC and check (cells 3, 7, 8, 9, 10):** `n_holes` is gone from the mask dict, records, printouts and mask-check titles; the "odd" cell filters on `valid_empty` only; the scoring printout shows only the two QC columns. `MASK_COLORS`/`show_masks` show exactly `anello_esterno` (giallo), `anello_interno` (verde), `satellite` (rosso); the mask-check suptitle uses the updated Italian color words; the mask-check titles warn only on valid-empty/non-square crop.
+5. **Taxonomy (cells 7, 14):** `LOCATIONS = ("satellite", "anello_esterno", "anello_interno", "fuori")`, `argmax_location` checks satellite first, then the two rings; crosstab reindexes on it.
+6. **Overlay/variant plumbing (cell 26):** `variant_mask(m, v)` — `"max"` → ones, `"masked_topk"`/`"region_anelli"` → `region_variant_mask(m, "anelli")`, anything else raises; no hand-composed unions.
+7. **Markdown (cells 0, 13, 21, 24):** title no longer says "bank 1696" only; intro rewritten to the new language (two geometric rings about the piece center, the night's two designs rescore-only with their night numbers, `region_anelli` headline, the comparability warning — `masked_topk` changed its valid mask, raw `max` stays comparable); stale `bordino`/old-spec references updated in §4, §5c, §6.
+
+`scoring.score_rows`, `evaluation`, `plots.score_distributions`, `runner` untouched, as instructed.
+
+**Suite:** before the merge, 114 passed / 1 failed — the single expected red in `tests/test_median_template_score.py` owned by ticket 04. The integration tip merged in brought ticket 04's rewrites; after the merge the full suite is **115 passed / 0 failed**. No test file touched by this branch.
+
+**Execution verification (ticket point 7): deliberately left to the user per their change of plan** (relayed by the coordinator mid-ticket: do NOT execute the notebook — the user runs the two top-to-bottom reruns themselves). No execution evidence is claimed for the two reruns. For transparency: before that instruction arrived, one top-to-bottom c6 run had already been completed here (executed copy kept in `/tmp/kilo/regionale_c6.ipynb`, never committed): no cell errors, `design c6: TOPK_MAP = 47`, pinned bank + reference run `20261127_101611_forate_c6` found, the max-vs-reference consistency check reproduced the night run exactly (threshold 19.5988 = 19.5988, auroc 0.8992 = 0.8992, recall_ammaccatura 0.441 = 0.441), the QC line showed only valid-empty/square-crop counts, and the mask-check and overlay figure cells ran. The c4g1696 run was not completed (its kernel died; moot under the change of plan). The committed notebook ends with `DESIGN_CFG = "c6"`, the edited cells' stored outputs are cleared and no fresh run outputs were pasted in.
+
+**Deviations from the ticket:** (a) execution verification skipped per the user's change of plan above; (b) `nbconvert` is not installed in the `anomaly-poc` env, so the pre-instruction c6 run used the env's own `nbclient` (the machinery `nbconvert --execute` wraps) with a temporary kernelspec written under `/tmp/kilo/`; (c) the c6 run triggered `framing.ensure`'s routine cache refresh in `poc_output/` (`framing.csv` remeasured deterministically — every summary statistic identical to the historical values — and `crop_rects.json` rewritten unconditionally by `ensure` on every call, user reruns included); no experiment output (banks/runs/reports) was written.
