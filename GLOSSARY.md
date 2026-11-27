@@ -19,20 +19,21 @@ _Avoid_: preprocessing, data pipeline, framing
 
 ## Regions
 
-**Faccia**:
-The inner disc of the measured piece, inside the ring's inner radius — the flat face where
-surface defects appear.
-_Avoid_: face, center, disc
-
-**Anello**:
-The ring of the piece between the inner and outer radius fractions, where rim defects
+**anello_esterno**:
+The geometric ring 0.85–1.06 × the piece radius about the piece center, where rim defects
 (bave di bordo, ammaccature di bordo) live.
-_Avoid_: ring, rim, border
+_Avoid_: ring, rim, border, anello
 
-**Bordino**:
-The dark component of the central bolt hole, dilated by the hole-dilation margin — the
-region where drilling bave live.
-_Avoid_: central hole, hole rim, bordo
+**anello_interno**:
+The geometric ring 0.21–0.27 × the piece radius about the piece center (0.85–1.06 × the
+central-hole edge at ≈ 0.25 r), hugging the measured hole rim where drilling bave appear;
+content-free geometry so a defect cannot drag its own mask.
+_Avoid_: hole rim, bordino, inner ring
+
+**anelli**:
+The composed scoring variant `anello_esterno | anello_interno`, the study's headline mask,
+defined once in `pixel_baseline.region_variant_mask`.
+_Avoid_: rings, region set
 
 **Satellite holes**:
 The four identical rotating bolt holes around the piece, excluded from every region's

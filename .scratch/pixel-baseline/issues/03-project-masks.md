@@ -1,3 +1,5 @@
+> [2026-11-27] Superseded by .scratch/anelli-regions-night-config/spec.md: the region set is now anello_esterno/anello_interno/anelli (faccia and bordino retired), and the regional notebook rescores the night's c6 / c4g1696 banks.
+
 # 03: project_masks — map-grid projection with the approved bleed rule
 
 **What to build:** projection of the native-resolution region masks onto the

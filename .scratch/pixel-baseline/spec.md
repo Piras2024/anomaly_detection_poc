@@ -1,3 +1,5 @@
+> [2026-11-27] Superseded by .scratch/anelli-regions-night-config/spec.md: the region set is now anello_esterno/anello_interno/anelli (faccia and bordino retired), and the regional notebook rescores the night's c6 / c4g1696 banks.
+
 # Spec — The pixel baseline owns its geometry (pixel_baseline module)
 
 Data: 2026-11-26 · Provenienza: architecture review 2026-11-26 (candidate 4) + grilling (Q1–Q9, tutte confermate)
