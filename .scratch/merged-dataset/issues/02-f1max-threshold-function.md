@@ -11,7 +11,7 @@ fail loudly, never silently return a vacuous threshold.
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 - [ ] Pure function, import-safe (no GPU, no files, no notebook state)
 - [ ] Candidate grid identical in spirit to the run metrics': pooled-score quantiles
