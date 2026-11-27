@@ -22,13 +22,28 @@ defect keeps its level; `max` regression equals the stored-map max.
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] PocConfig: `score_toppct=0.01` added; `score_pool`/`score_topk` defaults
+- [x] PocConfig: `score_toppct=0.01` added; `score_pool`/`score_topk` defaults
       unchanged; docstrings updated (max | topk | toppct — p99 gone)
-- [ ] `pool_score`: `toppct` = mean of the hottest `score_toppct` fraction
+- [x] `pool_score`: `toppct` = mean of the hottest `score_toppct` fraction
       (AnomalyDINO `mean_top1p`); `p99` branch removed; `max`/`topk` bit-identical
-- [ ] poc serialization carries the new field; bank recipe and cache key untouched
-- [ ] Seam-1 tests: toppct == mean of top 1% pixels; topk100 sub-k-spike dilution
+- [x] poc serialization carries the new field; bank recipe and cache key untouched
+- [x] Seam-1 tests: toppct == mean of top 1% pixels; topk100 sub-k-spike dilution
       (~3× not 10×) while an extended defect keeps its level; max regression == map max
-- [ ] Full suite green via the mini_pytest runner (conda env `anomaly-poc`)
+- [x] Full suite green via the mini_pytest runner (conda env `anomaly-poc`)
+
+## Comments
+
+- Context: spec `.scratch/robust-score-pooling/spec.md`; code `scoring.py` (`pool_score`),
+  `runner.py` (`PocConfig`); prior art `tests/test_scoring_seam.py` + `tests/seam_testkit.py`.
+- Resolved on `robust-score-pooling` at commit `1d25ac6` (TDD by implementer subagent,
+  coordinator committed): `pool_score` gains `toppct` — mean of the hottest
+  `ceil(score_toppct × m.size)` pixels, clamped to `[1, m.size]` (AnomalyDINO
+  `mean_top1p` semantics, ceil rounding pinned by test: 225-px map → 3 pixels) — and
+  loses `p99` (unknown pools fall back to `max`); `max`/`topk` branches byte-identical.
+  `PocConfig.score_toppct: float = 0.01` added; `asdict(poc)` serialization carries it
+  into every run's config.json; `bank_recipe` untouched (cache key unchanged). New
+  `tests/test_score_pooling.py`: 9 black-box Seam-1 tests. Suite: baseline 156 passed →
+  red 5 failed (toppct semantics, p99 removal, missing field) → green 165 passed / 0
+  failed. Note: `night_run.py` still lists the `G seq4k p99` entry — ticket 03's scope.
