@@ -2,8 +2,10 @@
 """Reweight-pool tests (spec Seam 2): score_rows against a small synthetic
 MemoryBank on CPU — a hot patch whose embedding is well-covered by the bank
 neighborhood scores strictly lower than the same patch distance un-reweighted
-(weight < 1, anomalib §2.3 contextual reweighting: the 9 nearest bank rows of
-the hot patch embedding go through weight = (1 − softmax(distances))[0]),
+(weight < 1, anomalib §2.3 contextual reweighting, the spec's TWO-STEP recipe:
+the hot patch embedding finds its nearest bank ENTRY, that entry's 9 support
+samples — the 9 bank rows nearest to the entry, the entry itself among them —
+supply the distances FROM the hot embedding, weight = (1 − softmax(distances))[0]),
 an isolated embedding passes through at full distance (weight ≈ 1), and the
 returned map is identical across pools (pooling affects only the image score).
 
@@ -11,9 +13,12 @@ The geometry is exact, not the code's own pipeline: a fake palette extractor
 puts a known embedding at a known grid cell (hot cell left, background right,
 like the two-band PNGs of the seam prior art), so the bank can be built as a
 shell of rows at exactly the hot patch's distance (uniform softmax → weight
-exactly 8/9) or as one lone row plus far-away background rows (softmax[0] ≈ 0
-→ weight ≈ 1). Tiny gray PNGs in a temp dir, no GPU, no dataset tree, no
-inspection of internal chunking or softmax bookkeeping."""
+exactly 8/9), as one lone row plus far-away background rows (softmax[0] ≈ 0
+→ weight ≈ 1), or as a shell with petals where the NN entry's support set
+differs from the hot embedding's own 9-NN set — the two readings of the
+recipe disagree and the oracle encodes the two-step one. Tiny gray PNGs in a
+temp dir, no GPU, no dataset tree, no inspection of internal chunking or
+softmax bookkeeping."""
 import tempfile
 from pathlib import Path
 
@@ -47,10 +52,12 @@ def shell_rows():
 
 
 def covered_bank():
-    """9 shell rows at exactly D_HOT from E_HOT + one row at E_BG: the hot
-    patch's nearest bank rows are the uniform shell (weight = 1 − 1/9) while
-    the background cell scores 0 against its own row (the hot cell keeps the
-    map argmax)."""
+    """9 shell rows at exactly D_HOT from E_HOT + one row at E_BG: the NN bank
+    entry of the hot embedding is a shell row and its 9 support samples are
+    the shell itself, so the hot embedding's distances to the support rows
+    are all D_HOT — softmax over 9 equal values is uniform (weight = 1 − 1/9)
+    — while the background cell scores 0 against its own row (the hot cell
+    keeps the map argmax)."""
     bank = MemoryBank(device=CPU)
     bank.bank = torch.tensor(np.concatenate([shell_rows(), E_BG[None]]),
                              dtype=torch.float32, device=CPU)
@@ -59,12 +66,44 @@ def covered_bank():
 
 
 def isolated_bank():
-    """One lone row at exactly D_HOT from E_HOT + nine rows at E_BG: the hot
-    embedding's 9 nearest bank distances are [D_HOT, 10 x 8] — softmax[0] ≈ 0
-    (exp(D_HOT) vs exp(10)), so the weight ≈ 1 and the score passes through."""
+    """One lone row at exactly D_HOT from E_HOT + nine rows at E_BG: the NN
+    bank entry is the lone row and its 9 support samples are the lone row
+    plus 8 background rows, so the hot embedding's ascending support
+    distances are [D_HOT, 10 x 8] — softmax[0] ≈ 0 (exp(D_HOT) vs exp(10)),
+    so the weight ≈ 1 and the score passes through."""
     rows = np.concatenate([np.zeros((1, DIM), dtype=np.float32),
                            np.tile(E_BG, (9, 1))])
     rows[0, 0] = D_HOT
+    bank = MemoryBank(device=CPU)
+    bank.bank = torch.tensor(rows, dtype=torch.float32, device=CPU)
+    bank.meta = {"fake": True}
+    return bank
+
+
+D_A = 2.0    # petal bank: shell radius, the hot embedding's distance to every shell row
+T_OFF = 2.8  # petal bank: each petal sits T_OFF from its own shell row (< D_A*sqrt(2))
+
+
+def petal_bank():
+    """A bank where the two readings of the reweighting recipe disagree: 9
+    shell rows D_A*unit_i (i = 0..8), a petal T_i = shell_i + T_OFF*e_9 per
+    shell row, plus one row at E_BG (the background cell scores 0 against
+    its own row, the hot cell keeps the map argmax). The hot embedding's OWN
+    9-NN set is the bare shell — distances [D_A x9], uniform softmax, weight
+    exactly 8/9, what a one-step k=9 search of the embedding would see. The
+    TWO-STEP reading instead takes a shell row as the NN entry and that
+    entry's 9 support samples — the entry itself, its petal (T_OFF away) and
+    7 of the 8 other shell rows (D_A*sqrt(2) away, all farther than T_OFF) —
+    so the distances FROM the hot embedding are [D_A x8, sqrt(D_A^2+T_OFF^2)],
+    softmax[0] < 1/9 and the weight is strictly above 8/9. Every shell row is
+    a 9-way tie for NN entry and every shell row has the same support
+    geometry, so the oracle does not depend on tie-breaking."""
+    rows = np.zeros((19, DIM), dtype=np.float32)
+    for i in range(9):
+        rows[i, i] = D_A
+        rows[9 + i, i] = D_A
+        rows[9 + i, -1] = T_OFF
+    rows[18] = E_BG
     bank = MemoryBank(device=CPU)
     bank.bank = torch.tensor(rows, dtype=torch.float32, device=CPU)
     bank.meta = {"fake": True}
@@ -171,9 +210,12 @@ def score_one(bank, poc):
 
 
 def test_well_covered_hot_patch_scores_strictly_lower_than_max():
-    # The hot patch embedding sits D_HOT from a uniform 9-row shell: softmax
-    # over 9 equal distances is uniform, weight = 1 - 1/9 = 8/9, image score
-    # = 8/9 x hot patch distance — strictly below the unreweighted map max.
+    # The hot patch embedding sits D_HOT from a uniform 9-row shell: its NN
+    # bank entry's support samples are the shell itself, so the softmax over
+    # the 9 equal support distances is uniform, weight = 1 - 1/9 = 8/9, image
+    # score = 8/9 x hot patch distance — strictly below the unreweighted map
+    # max. (The support set happens to coincide with the embedding's own
+    # 9-NN set here, so this oracle holds under either reading.)
     bank = covered_bank()
     rec_max = score_one(bank, FakePoc(score_pool="max"))
     rec_rw = score_one(bank, FakePoc(score_pool="reweight"))
@@ -183,16 +225,38 @@ def test_well_covered_hot_patch_scores_strictly_lower_than_max():
 
 
 def test_isolated_embedding_passes_through_at_full_distance():
-    # The hot patch embedding has one bank row at D_HOT and the next 8 at
-    # distance 10: softmax of the ascending distances [D_HOT, 10 x 8] gives
-    # the nearest row a ≈ 0 share (exp(0.5) vs exp(10)), weight ≈ 1 and the
-    # image score keeps the full hot patch distance.
+    # The NN bank entry of the hot embedding (one row at D_HOT) has the next
+    # 8 support samples at distance 10, so the ascending support distances
+    # [D_HOT, 10 x 8] give the nearest row a ≈ 0 softmax share (exp(0.5) vs
+    # exp(10)), weight ≈ 1 and the image score keeps the full hot patch
+    # distance.
     bank = isolated_bank()
     rec_max = score_one(bank, FakePoc(score_pool="max"))
     rec_rw = score_one(bank, FakePoc(score_pool="reweight"))
     assert abs(rec_max["score"] - D_HOT) < TOL
     assert abs(rec_rw["score"] - rec_max["score"]) < TOL
     assert abs(rec_rw["score"] - D_HOT) < TOL
+
+
+def test_two_step_support_set_differs_from_the_hot_embeddings_own_neighbors():
+    # The spec's two-step recipe on a bank built so the two readings
+    # disagree. Step 1: the hot embedding's NN bank ENTRY (a shell row).
+    # Step 2: that entry's 9 support samples — the entry itself, its petal
+    # (T_OFF away) and 7 of the 8 other shell rows (D_A*sqrt(2) away). Step
+    # 3: the distances FROM the hot embedding are [D_A x8,
+    # sqrt(D_A^2 + T_OFF^2)], so softmax[0] = 1/(8 + e^(sqrt(D_A^2+T_OFF^2)-D_A))
+    # < 1/9 and the weight EXCEEDS the uniform 8/9 the one-step reading (the
+    # hot embedding's own 9 NNs = the bare shell, distances [D_A x9]) would
+    # give. Expected weight hand-worked from the geometry, not read back
+    # from the code; the one-step implementation scores 8/9 x D_A and fails
+    # this by ~0.06.
+    bank = petal_bank()
+    rec_max = score_one(bank, FakePoc(score_pool="max"))
+    rec_rw = score_one(bank, FakePoc(score_pool="reweight"))
+    d_pet = float(np.sqrt(D_A ** 2 + T_OFF ** 2))
+    exp_weight = float(1.0 - torch.softmax(torch.tensor([D_A] * 8 + [d_pet]), dim=0)[0])
+    assert abs(rec_max["score"] - D_A) < TOL
+    assert abs(rec_rw["score"] - exp_weight * D_A) < TOL
 
 
 def test_returned_map_identical_across_pools():

@@ -7,6 +7,9 @@ seed, run loop and summary write live under main()), so the tests import the
 module directly and read PLAN plus the parse/select helpers. No GPU, no
 dataset, no experiment execution — the day run `forate:G` is the real-data
 verification."""
+import subprocess
+import sys
+
 import night_run
 
 # label, pool, coreset_size, design entry — i sei podi del blocco G:
@@ -127,3 +130,14 @@ def test_import_is_side_effect_free():
     # vivono in main(), quindi nessun log di notte nasce al momento dell'import
     assert callable(night_run.main)
     assert not night_run.LOG.exists()
+
+
+def test_import_survives_malformed_argv():
+    # il parsing di argv vive in main(), non al momento dell'import: anche
+    # con un token condizione:blocco malformato in argv (come puo' capitare
+    # a chi raccoglie i test), importare il modulo non deve uscire con
+    # SystemExit — subprocess per non toccare l'argv del processo di test.
+    code = "import sys; sys.argv = ['night_run.py', 'forate:G:H']; import night_run"
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True,
+                          text=True, timeout=300)
+    assert proc.returncode == 0, proc.stderr

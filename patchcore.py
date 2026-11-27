@@ -142,9 +142,11 @@ def chunked_cdist_min(a, b, chunk=4096):
 def chunked_cdist_knn(a, b, k=1, chunk=4096):
     """K smallest euclidean distances of each row of a to all rows of b
     (ascending) plus the indices of those rows in b, chunked over b so the
-    temporary stays chunk*D — the bank searches the reweighting needs: k=1
-    the argmin bank index + NN distance of the hot patch embedding, k=9 its
-    support samples. chunked_cdist_min stays the min-only scoring path."""
+    temporary stays chunk*D. The two bank searches the reweighting runs
+    (MemoryBank.reweight_support) are the only callers: k=1 for the NN-entry
+    index of the hot patch embedding, k=REWEIGHT_NEIGHBORS for that entry's
+    support-row indices. chunked_cdist_min stays the min-only scoring
+    path."""
     k = max(1, min(int(k), b.shape[0]))
     best_d, best_i = None, None
     for i in range(0, b.shape[0], chunk):
@@ -447,7 +449,8 @@ class _FeatureStream:
 
 
 class MemoryBank:
-    """Coreset-subsampled patch memory bank with k-NN image scoring."""
+    """Coreset-subsampled patch memory bank with k-NN image scoring and the
+    two-step support search behind the reweighting pool."""
 
     def __init__(self, device=None):
         self.device = device or DEVICE
@@ -502,6 +505,21 @@ class MemoryBank:
         D, h, w = f.shape
         x = f.reshape(D, h * w).T
         return chunked_cdist_min(x, self.bank).reshape(h, w).cpu().numpy()
+
+    @torch.no_grad()
+    def reweight_support(self, flat_emb, k):
+        """Two-step bank search behind anomalib §2.3 contextual reweighting
+        (the spec recipe): step 1, the nearest bank ENTRY of `flat_emb` (a
+        k=1 search); step 2, that entry's k support samples — the k bank
+        rows nearest to the entry, the entry itself among them at distance
+        0. Returns (the entry's bank-row index, the distances from
+        `flat_emb` to the k support rows, ascending) — the distances are
+        measured from the hot patch embedding, not from the entry."""
+        _, nn_i = chunked_cdist_knn(flat_emb, self.bank, k=1)
+        entry = int(nn_i[0, 0])
+        _, sup_i = chunked_cdist_knn(self.bank[entry:entry + 1], self.bank, k=k)
+        d, _ = chunked_cdist_knn(flat_emb, self.bank[sup_i[0]], k=k)
+        return entry, d[0]
 
 
 def save_bank(bank, path):

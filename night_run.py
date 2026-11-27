@@ -6,6 +6,11 @@ Uso (dalla root del repo, dentro tmux):
     python night_run.py                  # forate, poi non_forate
     python night_run.py non_forate       # solo le condizioni indicate, in ordine
     python night_run.py forate:G         # solo il blocco G di forate (day run)
+
+Importabile senza effetti collaterali: il parsing di argv, la lettura del
+manifest, il loop dei run e il riepilogo vivono in main() (stesso contratto
+di scoring.py e patchcore.py — i nomi notturni e i path restano a livello di
+modulo perché senza I/O).
 """
 import dataclasses, gc, json, sys, time, traceback
 from datetime import datetime, timedelta
@@ -105,10 +110,9 @@ def select_plan(plan, block):
     return entries
 
 
-# condizioni in coda, dall'argomento (es. forate:G per il day run): forate
-# prima, poi non_forate. A livello di modulo così CLI e test leggono lo stesso
-# valore; il modulo resta importabile senza effetti collaterali.
-CONDITIONS = parse_conditions(sys.argv[1:]) or [("forate", None), ("non_forate", None)]
+def tag(cond, block):
+    """Scrittura CLI di una condizione in coda: 'cond' o 'cond:block'."""
+    return cond if block is None else cond + ":" + block
 
 
 def free_vram():
@@ -130,17 +134,19 @@ def log(line):
 
 
 def main():
+    # condizioni in coda, dall'argomento (es. forate:G per il day run): forate
+    # prima, poi non_forate. Il parsing vive qui dentro, non all'import.
+    conditions = parse_conditions(sys.argv[1:]) or [("forate", None), ("non_forate", None)]
     manifest = pd.read_csv(OUT / "manifest.csv", keep_default_na=False)
     manifest["in_poc"] = manifest.in_poc.astype(str).str.lower() == "true"
     manifest, crop_rects = framing.ensure(
         manifest, ROOT, out_csv=OUT / "framing.csv", force_remeasure=False,
         crop_margin_px=POC.crop_margin_px, crop_mode=POC.crop_mode)
     runner.set_seed(42)
-    sel = [c if b is None else c + ":" + b for c, b in CONDITIONS]
+    sel = [tag(c, b) for c, b in conditions]
     log(f"night {NIGHT} | conditions {sel} | deadline {DEADLINE:%Y-%m-%d %H:%M}")
-    for cond, block in CONDITIONS:
-        tag = cond if block is None else cond + ":" + block
-        log(f"{time.strftime('%H:%M:%S')} | ===== {tag} =====")
+    for cond, block in conditions:
+        log(f"{time.strftime('%H:%M:%S')} | ===== {tag(cond, block)} =====")
         for label, poc, design in select_plan(PLAN, block):
             for entry in design:
                 head = f"{time.strftime('%H:%M:%S')} | {cond} | {label} | {entry['name']}"

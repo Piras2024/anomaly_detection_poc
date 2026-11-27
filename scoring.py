@@ -44,7 +44,7 @@ import torch.nn.functional as F
 from scipy import ndimage
 
 from framing import crop_of
-from patchcore import DEVICE, chunked_cdist_knn, poc_image_loader
+from patchcore import DEVICE, poc_image_loader
 from preprocessing import load_frame
 from tiling import make_tile_tensor, tile_keeps, tile_positions
 
@@ -97,24 +97,30 @@ def pool_score(m, poc, f_j=None, bank=None):
     toppct the hottest ceil(score_toppct * map size) pixels (AnomalyDINO
     mean_top1p semantics) — both survive one noisy patch dominating the image
     while a real defect, spanning many patches, keeps scoring. reweight
-    reproduces anomalib's contextual reweighting (§2.3): the hottest patch's
-    backbone embedding is searched against the bank and weight =
-    (1 − softmax(distances to its REWEIGHT_NEIGHBORS nearest bank rows,
-    ascending))[0] scales the hot patch distance (the map max) — a hot patch
-    whose neighborhood the bank covers densely keeps a uniform softmax (weight
-    ≈ 1 − 1/9), an isolated one passes through at full distance. reweight needs
-    the raw feature map f_j (D, h, w) and the bank, which the global path
-    supplies; without them, like for unknown pools, the score falls back to
-    max."""
+    reproduces anomalib's contextual reweighting (§2.3) through the bank's
+    two-step search (reweight_support): the hottest patch's backbone
+    embedding finds its NN bank entry and that entry's REWEIGHT_NEIGHBORS
+    support samples, and weight = (1 − softmax(distances from the embedding
+    to those support rows, ascending))[0] scales the hot patch distance (the
+    map max) — a hot patch whose neighborhood the bank covers densely keeps
+    a uniform softmax (weight ≈ 1 − 1/9), an isolated one passes through at
+    full distance. reweight needs the raw feature map f_j (D, h, w) and the
+    bank, which the global path supplies; without them, like for unknown
+    pools, the score falls back to max."""
     if poc.score_pool == "topk":
-        k = max(1, min(int(poc.score_topk), m.size))
-        return float(np.partition(m, -k, axis=None)[-k:].mean())
+        return _topk_mean(m, max(1, min(int(poc.score_topk), m.size)))
     if poc.score_pool == "toppct":
-        k = max(1, min(int(np.ceil(poc.score_toppct * m.size)), m.size))
-        return float(np.partition(m, -k, axis=None)[-k:].mean())
+        return _topk_mean(m, max(1, min(int(np.ceil(poc.score_toppct * m.size)),
+                                        m.size)))
     if poc.score_pool == "reweight" and f_j is not None and bank is not None:
         return _reweight_score(m, f_j, bank)
     return float(m.max())
+
+
+def _topk_mean(m, k):
+    """Mean of the k largest values of a flattened map (k already clamped
+    into [1, m.size] by the caller)."""
+    return float(np.partition(m, -k, axis=None)[-k:].mean())
 
 
 def _grid_cell(pos, out_size, grid_size):
@@ -126,17 +132,19 @@ def _grid_cell(pos, out_size, grid_size):
 
 
 def _reweight_score(m, f_j, bank):
-    """anomalib §2.3 contextual reweighting of the map-max score: the hottest
-    patch (smoothed-map argmax, mapped back to its feature-grid cell) supplies
-    the backbone embedding; the distances from it to the REWEIGHT_NEIGHBORS
-    nearest bank rows, ascending, go through weight = (1 − softmax(distances))[0]
-    and the image score is weight × hot patch distance (the map max)."""
+    """anomalib §2.3 contextual reweighting of the map-max score, the spec's
+    two-step recipe: the hottest patch (smoothed-map argmax, mapped back to
+    its feature-grid cell) supplies the backbone embedding; the bank's
+    reweight_support finds that embedding's NN bank entry and the ascending
+    distances from the embedding to the entry's REWEIGHT_NEIGHBORS support
+    samples; weight = (1 − softmax(distances))[0] and the image score is
+    weight × hot patch distance (the map max)."""
     D, h, w = f_j.shape
     ys, xs = np.unravel_index(int(np.argmax(m)), m.shape)
     emb = f_j[:, _grid_cell(ys, m.shape[0], h),
               _grid_cell(xs, m.shape[1], w)].reshape(1, D)
-    d, _ = chunked_cdist_knn(emb, bank.bank, k=REWEIGHT_NEIGHBORS)
-    weight = float((1.0 - torch.softmax(d[0], dim=0))[0])
+    _, d = bank.reweight_support(emb, REWEIGHT_NEIGHBORS)
+    weight = float((1.0 - torch.softmax(d, dim=0))[0])
     return weight * float(m.max())
 
 
