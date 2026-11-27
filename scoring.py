@@ -24,7 +24,10 @@ docstring): latency measures model forward + k-NN scoring + map aggregation
 only — PNG decode, rotation warp, crop, resize and tensor prep are excluded
 (the prep-time rule exemption). A batched forward is attributed evenly across
 its images (forward time / batch size, plus each image's own k-NN +
-map-aggregation time). The FIRST scored image of every `score_rows` call
+map-aggregation time); the loader's batch is size-scaled
+(patchcore.poc_image_loader: 8 @ input_size 1024, ~quadratically smaller for
+larger sizes, 3 @ 1696), so cross-config latency comparisons confound batch
+size. The FIRST scored image of every `score_rows` call
 (one bucket = one call) is warmup and carries NaN latency, in both modes.
 
 Dispatch on cfg["tiling"]: the global path (dataset -> loader -> batched
@@ -42,6 +45,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from scipy import ndimage
+from tqdm.auto import tqdm
 
 from framing import crop_of
 from patchcore import DEVICE, poc_image_loader
@@ -157,7 +161,7 @@ def _score_rows_global(rows, root, extractor, bank, cfg, poc):
     S = cfg["input_size"]
     loader = poc_image_loader(rows, S, root, rotation=bool(cfg["rotation"]))
     out = []
-    for x, idx in loader:
+    for x, idx in tqdm(loader, desc="score", unit="img", leave=False):
         t0 = time.perf_counter()
         f = extractor(x.to(DEVICE))
         forward_s = time.perf_counter() - t0
@@ -176,7 +180,8 @@ def _score_rows_tiled(rows, root, extractor, bank, cfg, poc):
     on the first record is applied once in score_rows."""
     root = Path(root)
     out = []
-    for _, row in rows.iterrows():
+    for _, row in tqdm(rows.iterrows(), total=len(rows), desc="score", unit="img",
+                       leave=False):
         score, canvas, lat_ms = _score_image_tiled(
             extractor, bank, root / row.rel_path, row, cfg,
             tile_topk=poc.tile_topk, pad_px=poc.tile_pad_px,
