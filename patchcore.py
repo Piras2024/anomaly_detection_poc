@@ -139,6 +139,28 @@ def chunked_cdist_min(a, b, chunk=4096):
     return torch.stack(mins).min(dim=0).values
 
 
+def chunked_cdist_knn(a, b, k=1, chunk=4096):
+    """K smallest euclidean distances of each row of a to all rows of b
+    (ascending) plus the indices of those rows in b, chunked over b so the
+    temporary stays chunk*D — the bank searches the reweighting needs: k=1
+    the argmin bank index + NN distance of the hot patch embedding, k=9 its
+    support samples. chunked_cdist_min stays the min-only scoring path."""
+    k = max(1, min(int(k), b.shape[0]))
+    best_d, best_i = None, None
+    for i in range(0, b.shape[0], chunk):
+        d = torch.cdist(a, b[i:i + chunk], compute_mode="use_mm_for_euclid_dist").clamp_min_(0)
+        top = d.topk(k, dim=1, largest=False)
+        gi = top.indices + i
+        if best_d is None:
+            best_d, best_i = top.values, gi
+        else:
+            cat_d = torch.cat([best_d, top.values], dim=1)
+            cat_i = torch.cat([best_i, gi], dim=1)
+            top = cat_d.topk(k, dim=1, largest=False)
+            best_d, best_i = top.values, torch.gather(cat_i, 1, top.indices)
+    return best_d, best_i
+
+
 def pool_cap(feat_dim, pool_max, device=None, vram_fraction=0.45):
     """Effective pool size: deterministic GPU memory guard.
 

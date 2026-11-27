@@ -44,7 +44,7 @@ import torch.nn.functional as F
 from scipy import ndimage
 
 from framing import crop_of
-from patchcore import DEVICE, poc_image_loader
+from patchcore import DEVICE, chunked_cdist_knn, poc_image_loader
 from preprocessing import load_frame
 from tiling import make_tile_tensor, tile_keeps, tile_positions
 
@@ -88,20 +88,56 @@ def _score_patch(bank, f_j, out_size, sigma, forward_share_s):
     return m, forward_share_s + time.perf_counter() - t1
 
 
-def pool_score(m, poc):
+REWEIGHT_NEIGHBORS = 9  # anomalib §2.3 num_neighbors, fixed — not a config knob
+
+
+def pool_score(m, poc, f_j=None, bank=None):
     """Image score from the global anomaly map. max is the single hottest
     pixel (classic, noise-sensitive); topk averages the k hottest pixels and
     toppct the hottest ceil(score_toppct * map size) pixels (AnomalyDINO
     mean_top1p semantics) — both survive one noisy patch dominating the image
-    while a real defect, spanning many patches, keeps scoring. Unknown pools
-    fall back to max."""
+    while a real defect, spanning many patches, keeps scoring. reweight
+    reproduces anomalib's contextual reweighting (§2.3): the hottest patch's
+    backbone embedding is searched against the bank and weight =
+    (1 − softmax(distances to its REWEIGHT_NEIGHBORS nearest bank rows,
+    ascending))[0] scales the hot patch distance (the map max) — a hot patch
+    whose neighborhood the bank covers densely keeps a uniform softmax (weight
+    ≈ 1 − 1/9), an isolated one passes through at full distance. reweight needs
+    the raw feature map f_j (D, h, w) and the bank, which the global path
+    supplies; without them, like for unknown pools, the score falls back to
+    max."""
     if poc.score_pool == "topk":
         k = max(1, min(int(poc.score_topk), m.size))
         return float(np.partition(m, -k, axis=None)[-k:].mean())
     if poc.score_pool == "toppct":
         k = max(1, min(int(np.ceil(poc.score_toppct * m.size)), m.size))
         return float(np.partition(m, -k, axis=None)[-k:].mean())
+    if poc.score_pool == "reweight" and f_j is not None and bank is not None:
+        return _reweight_score(m, f_j, bank)
     return float(m.max())
+
+
+def _grid_cell(pos, out_size, grid_size):
+    """Feature-grid cell of an upsampled-map coordinate: the inverse of
+    bilinear align_corners=False ((pos + 0.5) * grid/out − 0.5) rounded to
+    the nearest source node, clamped into the grid."""
+    src = (pos + 0.5) * grid_size / out_size - 0.5
+    return min(grid_size - 1, max(0, int(np.floor(src + 0.5))))
+
+
+def _reweight_score(m, f_j, bank):
+    """anomalib §2.3 contextual reweighting of the map-max score: the hottest
+    patch (smoothed-map argmax, mapped back to its feature-grid cell) supplies
+    the backbone embedding; the distances from it to the REWEIGHT_NEIGHBORS
+    nearest bank rows, ascending, go through weight = (1 − softmax(distances))[0]
+    and the image score is weight × hot patch distance (the map max)."""
+    D, h, w = f_j.shape
+    ys, xs = np.unravel_index(int(np.argmax(m)), m.shape)
+    emb = f_j[:, _grid_cell(ys, m.shape[0], h),
+              _grid_cell(xs, m.shape[1], w)].reshape(1, D)
+    d, _ = chunked_cdist_knn(emb, bank.bank, k=REWEIGHT_NEIGHBORS)
+    weight = float((1.0 - torch.softmax(d[0], dim=0))[0])
+    return weight * float(m.max())
 
 
 def _score_rows_global(rows, root, extractor, bank, cfg, poc):
@@ -121,8 +157,8 @@ def _score_rows_global(rows, root, extractor, bank, cfg, poc):
             amap, lat_s = _score_patch(bank, f[j], S, poc.score_sigma,
                                        forward_s / f.shape[0])
             r = rows.iloc[int(idx[j])]
-            out.append({"row": r, "score": pool_score(amap, poc), "cmap": amap,
-                        "latency_ms": lat_s * 1000.0})
+            out.append({"row": r, "score": pool_score(amap, poc, f_j=f[j], bank=bank),
+                        "cmap": amap, "latency_ms": lat_s * 1000.0})
     return out
 
 
