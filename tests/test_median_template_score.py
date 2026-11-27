@@ -91,7 +91,7 @@ def variant_row():
 def variant_piece(ring=False, spot=False, bar=False):
     """Synthetic crop on the uniform-180 background the template holds: a
     dark ring defect at 0.95 r (inside the anello_esterno band), a dark spot
-    at 0.24 r (inside the anello_interno band 0.235-0.265 r) and the retired
+    at 0.29 r (inside the anello_interno band 0.25-0.34 r) and the retired
     bordino bait — a dark bar through the crop center that the pure-geometry
     anelli mask must ignore."""
     yy, xx = np.mgrid[0:V_SIZE, 0:V_SIZE]
@@ -101,19 +101,19 @@ def variant_piece(ring=False, spot=False, bar=False):
     if ring:
         img[np.hypot(xx - (VX + 285), yy - VY) <= 12] = 30
     if spot:
-        img[np.hypot(xx - (VX + 72), yy - VY) <= 12] = 90
+        img[np.hypot(xx - (VX + 87), yy - VY) <= 12] = 90
     return img
 
 
 def test_region_variants_score_through_region_masks():
     # Diffs vs the uniform-180 template: bar 180, ring defect 150, spot 90.
     # The ring defect sits at 0.95 r inside the outer band (255-318 px), the
-    # spot at 0.24 r inside the inner band (70.5-79.5 px). Each disc's plateau is
+    # spot at 0.29 r inside the inner band (75-102 px). Each disc's plateau is
     # exact at its center (radius 12 covers the square kernel's half-diagonal,
     # 11.3 px at sigma=2) and its halo dies 8 px out: ring and spot are 170+
-    # px apart, the bar stays >= 12 px inside the inner band's edge, and every
-    # dark feature is sub-area for the satellite filter, so no exclusion
-    # disks appear.
+    # px apart, the bar's halo dies well short of the inner band's edge
+    # (75 px), and every dark feature is sub-area for the satellite filter, so
+    # no exclusion disks appear.
     # The four pins through region_variant_mask(masks, "anelli"): ring-only
     # -> the ring defect's plateau (anello_esterno is in the union), spot-only
     # -> the spot's plateau (anello_interno is in the union), both -> the max

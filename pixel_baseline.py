@@ -19,8 +19,8 @@ rotation=False decodes the crops as stored, rotation=True loads them through
 the existing aligned loader per the prep-time rule, so a rotated comparison
 scores against a rotated reference; anello_esterno is the ring between the
 inner and outer radius fractions (0.85–1.06) of the per-image piece radius,
-anello_interno the band between h_in and h_out (0.235–0.265 r, equivalent to
-[0.94, 1.06] × the measured hole edge at ≈ 0.25 r, almost entirely on the rim
+anello_interno the band between h_in and h_out (0.25–0.34 r, equivalent to
+[1.00, 1.36] × the measured hole edge at ≈ 0.25 r, entirely on the rim
 surface) — both pure geometry about the piece
 center: image content (dark pixels, components) never influences a region
 mask (the content-based faccia and bordino variants are retired); satellite
@@ -111,7 +111,7 @@ def _satellite_disks(img, cx, cy, radius, hole_gray_max, sat_margin_px, downscal
                                                        hole_gray_max, downscale)])
 
 
-def region_masks(row, img, r_in=0.85, r_out=1.06, h_in=0.235, h_out=0.265,
+def region_masks(row, img, r_in=0.85, r_out=1.06, h_in=0.25, h_out=0.34,
                  hole_gray_max=80, sat_margin_px=16, fallback_radius=730.0,
                  downscale=4):
     """Per-image region masks for one manifest row + its decoded prep-time
@@ -120,8 +120,8 @@ def region_masks(row, img, r_in=0.85, r_out=1.06, h_in=0.235, h_out=0.265,
     - "anello_esterno": the outer ring, r_in * r <= rr <= r_out * r about the
       piece center;
     - "anello_interno": the inner geometric ring, h_in * r <= rr <=
-      h_out * r about the piece center — the band [0.94, 1.06] × the measured
-      central-hole edge at ≈ 0.25 r, almost entirely on the rim surface;
+      h_out * r about the piece center — the band [1.00, 1.36] × the measured
+      central-hole edge at ≈ 0.25 r, entirely on the rim surface;
     - "satellite": the exclusion disks, one per detected hole with radius
       r_hole + sat_margin_px (r_hole from the hole's equivalent-area radius).
 
@@ -132,7 +132,7 @@ def region_masks(row, img, r_in=0.85, r_out=1.06, h_in=0.235, h_out=0.265,
     from the row's framing columns; a row without a measured bbox (NaN bbox_d)
     builds the masks on the fixed crop rect with `fallback_radius`. Knob
     defaults are the canonical constants: ring fractions 0.85/1.06, band
-    fractions 0.235/0.265, hole gray threshold 80, satellite margin 16, fallback
+    fractions 0.25/0.34, hole gray threshold 80, satellite margin 16, fallback
     radius 730. `downscale` is the hole-detection downsampling of the framing
     module."""
     h, w = img.shape
@@ -191,7 +191,7 @@ def region_variant_mask(masks, variant):
 
 
 def project_masks(row, img, input_size, sigma, r_in=0.85, r_out=1.06,
-                  h_in=0.235, h_out=0.265, sat_margin_px=16, hole_gray_max=80,
+                  h_in=0.25, h_out=0.34, sat_margin_px=16, hole_gray_max=80,
                   fallback_radius=730.0, downscale=4, bleed_sigma=2.0):
     """Projected region masks on the model's map grid: the same three-mask dict
     as `region_masks`, shaped (input_size, input_size), for masked PatchCore
