@@ -32,13 +32,39 @@ tiny gray PNGs, no GPU, no dataset tree).
 
 **Blocked by:** 01 (the pool dispatch chain it extends).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] patchcore: chunked-search helper (argmin bank index + NN distances) added next
+- [x] patchcore: chunked-search helper (argmin bank index + NN distances) added next
       to `chunked_cdist_min`; `chunked_cdist_min` and all bank fit/save/load paths
       untouched
-- [ ] scoring: `reweight` pool per the recipe above; `num_neighbors=9` fixed constant;
+- [x] scoring: `reweight` pool per the recipe above; `num_neighbors=9` fixed constant;
       returned map identical across pools; `score_rows` public signature unchanged
-- [ ] Seam-2 tests: well-covered hot patch → strictly lower score (weight < 1);
+- [x] Seam-2 tests: well-covered hot patch → strictly lower score (weight < 1);
       isolated embedding → full distance (weight ≈ 1); map identical across pools
-- [ ] max/topk/toppct regression: full suite green via the mini_pytest runner
+- [x] max/topk/toppct regression: full suite green via the mini_pytest runner
+
+## Comments
+
+- Context: spec `.scratch/robust-score-pooling/spec.md` (Implementation Decisions →
+  Reweighting, MemoryBank search helper); code `scoring.py` (`pool_score`,
+  `_score_rows_global`), `patchcore.py` (`chunked_cdist_min`, `MemoryBank.score_image`);
+  prior art `tests/test_scoring_seam.py` + `tests/seam_testkit.py`.
+- Resolved on `robust-score-pooling` at commit `51fb5c5` (TDD by implementer subagent,
+  coordinator committed): `patchcore.chunked_cdist_knn(a, b, k=1, chunk=4096)` — chunked
+  top-k over the bank returning (distances ascending, indices); k=1 → argmin bank index
+  + NN distance, k=9 → the support samples. `scoring.REWEIGHT_NEIGHBORS = 9` fixed
+  constant; `pool_score(m, poc, f_j=None, bank=None)` gains the `reweight` branch: hot
+  patch = smoothed-map argmax mapped back to its feature-grid cell via the exact inverse
+  of bilinear align_corners=False; distances from that cell's backbone embedding to its
+  9 nearest bank rows, ascending; `weight = (1 − softmax(distances))[0]`; image score =
+  weight × map max. The global path passes `f_j=f[j], bank=bank`; `reweight` without
+  them falls back to max (same rule as unknown pools); other pools ignore the kwargs →
+  bit-identical; returned map identical across pools; `score_rows` signature unchanged;
+  bank fit/save/load and recipe untouched (cache key unchanged).
+- Tests: `tests/test_reweight_pool.py`, 3 Seam-2 tests with palette fake extractor +
+  exact-geometry synthetic banks on CPU (dense 9-row shell at exactly D_HOT around the
+  hot embedding → weight = 8/9, oracle `8/9 × D_HOT` — strictly lower than un-reweighted;
+  lone row + 9 far rows → softmax[0] ≈ 0 → full distance; map identical max vs
+  reweight). Device pin is per-call with restore (module-level `scoring.DEVICE = CPU`
+  broke the runner_* suites that share the mini_pytest process — prior-art pattern
+  adjusted). Suite: baseline 165 → red 1 failed → green 181 passed / 0 failed.

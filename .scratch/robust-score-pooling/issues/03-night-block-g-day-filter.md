@@ -35,12 +35,33 @@ only exists once ticket 01 lands). Not blocked by 02 for editing: the reweight P
 entries are pool names, runnable only once 02 merges — merge order into the
 integration branch keeps the branch consistent.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Block G: six entries ({topk100, toppct, reweight} × {c6 seq4k, c4g1024
+- [x] Block G: six entries ({topk100, toppct, reweight} × {c6 seq4k, c4g1024
       seq8k}), p99 entry gone, G between E and F
-- [ ] `condition:block` args accepted (e.g. `forate:G`); bare conditions unchanged
-- [ ] Night summary carries `score_toppct` next to the existing pool/coreset columns
-- [ ] night_run.py import-safe (side effects under a main guard); parse/selection
+- [x] `condition:block` args accepted (e.g. `forate:G`); bare conditions unchanged
+- [x] Night summary carries `score_toppct` next to the existing pool/coreset columns
+- [x] night_run.py import-safe (side effects under a main guard); parse/selection
       unit-tested
-- [ ] Full suite green via the mini_pytest runner
+- [x] Full suite green via the mini_pytest runner
+
+## Comments
+
+- Context: spec `.scratch/robust-score-pooling/spec.md` (Implementation Decisions →
+  Night plan block G, Condition:block filter, Summary columns); code `night_run.py`,
+  `runner.run_design`, `evaluation.summary_table`.
+- Resolved on `robust-score-pooling` at commit `949d65d` (TDD by implementer subagent,
+  coordinator committed): block G = six entries {topk100/toppct/reweight} × {c6
+  seq(4096) L12-768, c4g1024 seq(8192) L23-1024}, `G seq4k p99` removed, G kept after E
+  and before F; summary poc key tuple includes `score_toppct`. night_run.py is now
+  import-safe: manifest read, `framing.ensure`, `set_seed(42)`, the run loop and the
+  summary write live in `main()` under `if __name__ == "__main__"`; module-level
+  `parse_conditions()` / `block_of()` / `select_plan()`; each CLI arg is
+  `condition[:block]` (block = first word of the PLAN label), bare conditions unchanged,
+  multiple args in order, malformed args exit 1 with usage before any side effect; log
+  line format byte-identical.
+- Tests: `tests/test_night_block_filter.py`, 13 pure unit tests (parse, selection,
+  six-entry G contract, import safety). Red phase verified against a neutered snapshot
+  of the pre-refactor API in `/tmp/kilo/red_check/` (importing the old module launched
+  the experiment loop). Suite: baseline 165 → green 175+13; full combined tree
+  (tickets 02+03) verified by the coordinator: 181 passed / 0 failed.
