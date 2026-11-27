@@ -512,6 +512,24 @@ class MemoryBank:
         return chunked_cdist_min(x, self.bank).reshape(h, w).cpu().numpy()
 
     @torch.no_grad()
+    def score_batch(self, f, temp_budget=1 << 28):
+        """Batched k-NN scoring: (B, D, h, w) patch features -> raw distance
+        maps (B, 1, h, w) as a GPU tensor — the caller keeps map aggregation
+        on the GPU and does one host transfer per batch instead of one per
+        image. One chunked GEMM pass for all B images' patches (per-row
+        arithmetic identical to score_image); query rows are sliced so the
+        rows x bank fp32 temporary stays under `temp_budget` elements (the
+        full 8 x 128 x 128 batch at input 1024 against a 4096 bank is
+        2.1 GB as one block)."""
+        B, D, h, w = f.shape
+        x = f.permute(0, 2, 3, 1).reshape(B * h * w, D)
+        step = max(1, temp_budget // max(1, self.bank.shape[0]))
+        d = torch.empty(B * h * w, device=x.device, dtype=x.dtype)
+        for i in range(0, x.shape[0], step):
+            d[i:i + step] = chunked_cdist_min(x[i:i + step], self.bank)
+        return d.view(B, 1, h, w)
+
+    @torch.no_grad()
     def reweight_support(self, flat_emb, k):
         """Two-step bank search behind anomalib §2.3 contextual reweighting
         (the spec recipe): step 1, the nearest bank ENTRY of `flat_emb` (a

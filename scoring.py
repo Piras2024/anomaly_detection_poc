@@ -22,17 +22,18 @@ Latency scope + warmup rule (the one authoritative statement; supersedes the
 scattered copies that lived in runner.py, tiling.py and the tiled per-image
 docstring): latency measures model forward + k-NN scoring + map aggregation
 only — PNG decode, rotation warp, crop, resize and tensor prep are excluded
-(the prep-time rule exemption). A batched forward is attributed evenly across
-its images (forward time / batch size, plus each image's own k-NN +
-map-aggregation time); the loader's batch is size-scaled
+(the prep-time rule exemption). Batched forward and batched k-NN + GPU
+upsampling are attributed evenly across their images (time / batch size,
+plus each image's own smoothing time); the loader's batch is size-scaled
 (patchcore.poc_image_loader: 8 @ input_size 1024, ~quadratically smaller for
 larger sizes, 3 @ 1696), so cross-config latency comparisons confound batch
 size. The FIRST scored image of every `score_rows` call
 (one bucket = one call) is warmup and carries NaN latency, in both modes.
 
 Dispatch on cfg["tiling"]: the global path (dataset -> loader -> batched
-forward -> k-NN -> upsample -> smooth -> max) and the tiled path (tiles ->
-batches -> forward -> k-NN -> upsample -> smooth -> canvas max -> top-k) are
+forward -> batched k-NN -> batched upsample -> smooth -> max) and the tiled
+path (tiles -> batches -> forward -> k-NN -> upsample -> smooth -> canvas
+max -> top-k) are
 internal details behind the seam; the tiled per-image function moved here
 from tiling.py and is private.
 
@@ -80,11 +81,12 @@ def score_rows(rows, root, extractor, bank, cfg, poc):
 
 
 def _score_patch(bank, f_j, out_size, sigma, forward_share_s):
-    """One patch's scoring block, shared by both paths: k-NN distance to the
-    bank -> bilinear upsample to (out_size, out_size) -> gaussian smoothing.
-    Returns (smoothed map, latency seconds attributed to the patch: the
-    batch's forward share plus the patch's own k-NN + upsample + smoothing —
-    the latency-attribution shape of the module rule)."""
+    """One patch's scoring block, tiled path only (the global path batches
+    k-NN + upsampling across the loader batch through bank.score_batch):
+    k-NN distance to the bank -> bilinear upsample to (out_size, out_size)
+    -> gaussian smoothing. Returns (smoothed map, latency seconds attributed
+    to the patch: the batch's forward share plus the patch's own k-NN +
+    upsample + smoothing — the latency-attribution shape of the module rule)."""
     t1 = time.perf_counter()
     m = bank.score_image(f_j)
     m = F.interpolate(torch.from_numpy(m)[None, None], size=(out_size, out_size),
@@ -154,11 +156,13 @@ def _reweight_score(m, f_j, bank):
 
 
 def _score_rows_global(rows, root, extractor, bank, cfg, poc):
-    """Global path: dataset -> loader -> batched forward -> k-NN -> upsample
-    -> smooth -> max. Batched forwards are attributed evenly across their
-    images (forward time / batch size + each image's own k-NN + map
-    aggregation, via _score_patch). This path only measures: the warmup NaN
-    on the first record is applied once in score_rows."""
+    """Global path: dataset -> loader -> batched forward -> one batched k-NN
+    pass for the whole batch (bank.score_batch) -> batched GPU upsampling ->
+    one host transfer per batch -> per-image gaussian smoothing -> pool.
+    Batched forward and batched k-NN/upsampling are attributed evenly across
+    their images (time / batch size); each image adds its own smoothing time.
+    This path only measures: the warmup NaN on the first record is applied
+    once in score_rows."""
     S = cfg["input_size"]
     loader = poc_image_loader(rows, S, root, rotation=bool(cfg["rotation"]))
     out = []
@@ -166,12 +170,20 @@ def _score_rows_global(rows, root, extractor, bank, cfg, poc):
         t0 = time.perf_counter()
         f = extractor(x.to(DEVICE))
         forward_s = time.perf_counter() - t0
+        t1 = time.perf_counter()
+        up = F.interpolate(bank.score_batch(f), size=(S, S), mode="bilinear",
+                           align_corners=False)
+        maps = up[:, 0].contiguous().cpu().numpy()
+        knn_s = time.perf_counter() - t1
         for j in range(f.shape[0]):
-            amap, lat_s = _score_patch(bank, f[j], S, poc.score_sigma,
-                                       forward_s / f.shape[0])
+            t2 = time.perf_counter()
+            m = ndimage.gaussian_filter(maps[j], poc.score_sigma)
+            smooth_s = time.perf_counter() - t2
             r = rows.iloc[int(idx[j])]
-            out.append({"row": r, "score": pool_score(amap, poc, f_j=f[j], bank=bank),
-                        "cmap": amap, "latency_ms": lat_s * 1000.0})
+            out.append({"row": r, "score": pool_score(m, poc, f_j=f[j], bank=bank),
+                        "cmap": m,
+                        "latency_ms": (forward_s / f.shape[0]
+                                       + knn_s / f.shape[0] + smooth_s) * 1000.0})
     return out
 
 
