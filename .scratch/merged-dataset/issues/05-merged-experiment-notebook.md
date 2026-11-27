@@ -42,7 +42,7 @@ checkout):**
 
 **Blocked by:** 03 (merged builder), 04 (baseline recalibration).
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 - [ ] Notebook is interface-only: knobs in a cell, logic in flat modules, runner and
       night pipeline untouched
@@ -59,3 +59,71 @@ checkout):**
       audit tooling (scores.csv, metrics.json, maps.npz + index)
 - [ ] Notebook executed end to end on GPU; executed notebook committed on the
       integration branch (Phase B)
+
+## Answer
+
+Phase A done in the worktree (branch `md/05-merged-notebook`, at the
+`merged-dataset` tip `78f082f`; no dataset/poc_output there, so the notebook is
+authored, not executed). **Phase B pending** — execute on GPU in the main
+checkout after this branch merges into `merged-dataset`.
+
+Notebook structure (`run_merged_experiment.ipynb`, 21 cells, interface-only
+like `run_experiments.ipynb`):
+
+1. intro (module table + how-to-run + artifacts/bank-cache note)
+2. setup — `%autoreload`, imports, ROOT/OUT/RUNS_DIR/BANKS_DIR
+3. knobs markdown
+4. knobs — `PocConfig(coreset_mode="sequential", coreset_size=4096,
+   coreset_epochs=10)`; `RUN_DESIGN` with `merged_seq1024` (input 1024,
+   layer1+layer2, crop on, rotation off, tiling off) active; `merged_seq1696`
+   commented with the when-to-uncomment note; seed 42
+5. framing markdown
+6. `framing.ensure(load_manifest(ROOT), ROOT, OUT/"framing.csv")` with
+   PocConfig-consistent margin/mode
+7. merged-manifest markdown
+8. `intake.build_merged_manifest(manifest, seed=42)` + source-condition column
+   (rel_path → original manifest condition; the builder rewrites condition to
+   "merged" and keeps no source column) + re-check of the bucket counts via
+   `intake.split_rows` against `intake.MERGED_EXPECTED_COUNTS` — the loud
+   spec gate before anything fits
+9. run markdown (bank cache keyed on condition "merged"; crop_rects passed
+   as-is — no "merged" key needed)
+10. `runner.run_design(RUN_DESIGN, "merged", merged, crop_rects, ...)` → res
+11. threshold markdown
+12. `evaluation.f1max_threshold` on merged val-good (neg) vs val-marked
+    anomalies (bucket val, subset scrap, pos); evaluate_run's threshold NOT
+    used
+13. baselines markdown
+14. latest `*_forate_c6` and `*_non_forate_c4notiled*` run dirs (latest by
+    timestamp among glob matches), `evaluation.recalibrate_f1max` on each
+    scores.csv
+15. gate markdown
+16. per-condition gate + success criterion (logic below)
+17. figures markdown
+18. `plots.score_distributions` + `plots.recall_fpr_curves` on merged + both
+    baselines (signatures fit as-is; no wrapper needed, plots.py untouched)
+19. `plots.contact_sheet(run_dir, ROOT)` for the merged run dir
+20. gray-zone markdown
+21. `evaluation.gray_zone_report(res, fpr_target=...)` AND gray flagged counts
+    recomputed directly at the merged threshold (the function has no rule
+    param; evaluation.py untouched)
+
+Gate logic (cell 16): per source condition (merged rows split by the
+source_condition column kept in the notebook), merged FPR = mean(score >=
+merged threshold) over that condition's merged val-good, merged generic recall
+= mean(score >= merged threshold) over ALL scraps of that condition (the same
+all-scraps pool `recalibrate_f1max` uses for the baseline) — PASS/FAIL printed
+per condition per criterion ("not worse than baseline": FPR <=, recall >=).
+Then merged AUROC (val-good negatives vs all-scraps positives, same definition
+as the baselines) vs best per-condition baseline AUROC: success = within
+~0.02. All four per-condition criteria AND the success criterion must hold for
+"VERDICT: GO — one merged model serves the line"; otherwise it prints
+"VERDICT: NO-GO — the plan is to keep two models (one per condition)".
+
+Validated without the dataset: `jupyter nbconvert --to script` + AST parse of
+the code cells; assert-verified design entries (merged_seq1024 active,
+merged_seq1696 commented) and all seam call sites present with no module logic
+duplicated notebook-side; module import checks in the anomaly-poc env; seam
+signatures checked against the calls; `just test` = 140 passed / 0 failed.
+Not validable here: the actual run, bank cache behavior on real data, and the
+printed verdicts (Phase B).
