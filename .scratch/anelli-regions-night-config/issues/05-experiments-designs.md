@@ -1,6 +1,6 @@
 # 05: experiments notebook — `anelli` calls + night design entries registered
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 **What to build:** the experiments-notebook move of the spec (`.scratch/anelli-regions-night-config/spec.md`, §Implementation Decisions "Other callers", §Solution "The other notebooks and the domain documents move to the same language") in `run_experiments.ipynb`. Source edits only — **historical printed outputs stay untouched** (do not execute, do not clear outputs).
 
