@@ -88,13 +88,18 @@ class PocImageDataset(Dataset):
 
 
 FORWARD_BATCH = 8
+FORWARD_REF_SIZE = 1024  # FORWARD_BATCH is calibrated at this input size
 
 
-def poc_image_loader(rows, input_size, root, rotation=False, batch_size=FORWARD_BATCH):
+def poc_image_loader(rows, input_size, root, rotation=False, batch_size=None):
     """DataLoader over PocImageDataset with the study's canonical batching:
-    FORWARD_BATCH images per forward, in manifest order, no workers. The
-    batch size is a named constant shared by the bank fit and the scoring
-    seam because latency attribution divides the forward time by it."""
+    FORWARD_BATCH images per forward at FORWARD_REF_SIZE, scaled ~quadratically
+    for other input sizes so activation memory stays bounded (8 @ 1024,
+    3 @ 1696), in manifest order, no workers. The batch size is shared by the
+    bank fit and the scoring seam because latency attribution divides the
+    forward time by it."""
+    if batch_size is None:
+        batch_size = max(1, round(FORWARD_BATCH * (FORWARD_REF_SIZE / input_size) ** 2))
     return DataLoader(PocImageDataset(rows, input_size, root, rotation=rotation),
                       batch_size=batch_size, num_workers=0, shuffle=False)
 

@@ -53,6 +53,7 @@ from preprocessing import load_frame
 from tiling import make_tile_tensor, tile_keeps, tile_positions
 
 
+@torch.inference_mode()
 def score_rows(rows, root, extractor, bank, cfg, poc):
     """Score one bucket of manifest rows against a memory bank.
 

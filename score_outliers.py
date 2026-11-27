@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Rescore the outlier/gray-zone images in poc_output/outliers_good/ with the
+best models and dump per-image heatmap overlays + verdict CSVs.
+
+For each model (the best run per condition) the script rebuilds the scoring
+context exactly as runner.run did — same manifest buckets (intake.split_rows,
+crop-rect fallback included), same PocConfig, same cached bank validated
+against its recipe — then scores only the target images through the scoring
+seam (scoring.score_rows), so image scores are directly comparable with the
+original run's scores.csv. An image is categorized ANOMALY at the run's
+operating threshold (metrics.json). Heatmaps: the smoothed anomaly map
+overlaid on the prep-ruled frame (jet, alpha 0.4).
+
+Outputs to poc_output/outliers_good/scored/{model_key}/:
+  {image_stem}_heat.png  grayscale frame + heatmap overlay, title = score vs threshold
+  scores.csv             rel_path, subset, split, score, threshold, verdict
+"""
+import json
+import os
+
+# GPU scoring to reproduce the original runs' device context; FORWARD_BATCH is
+# lowered to 2 so the forward fits beside any concurrent run on the GPU.
+
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import pandas as pd
+
+import framing
+import patchcore
+patchcore.FORWARD_BATCH = 2
+from intake import build_merged_manifest, load_manifest, split_rows
+from patchcore import load_bank, set_seed
+from preprocessing import load_frame
+from runner import PocConfig
+from scoring import score_rows
+
+ROOT = Path(__file__).resolve().parent
+OUTLIERS = ROOT / "poc_output" / "outliers_good"
+OUT = OUTLIERS / "scored"
+
+MODELS = [
+    {"key": "forate_c6", "condition": "forate",
+     "run": "20261127_101611_forate_c6"},
+    {"key": "non_forate_c4notiled", "condition": "non_forate",
+     "run": "20261126_181552_non_forate_c4notiled_nonforate"},
+    {"key": "merged_seq1024", "condition": "merged",
+     "run": "20261127_155639_merged_merged_seq1024"},
+]
+
+
+def target_names():
+    good = {p.name for p in OUTLIERS.glob("*.PNG")}
+    border = {p.name for p in (OUTLIERS / "borderline").glob("*.PNG")}
+    return good, border
+
+
+def rows_for_model(manifest, condition, crop_rects, names):
+    """The manifest rows for `names`, prepared exactly like the run's scored
+    buckets (fallback crop fill included). Only images of the model's own
+    condition are selected (the merged model takes both, via the merged
+    pseudo-manifest). The train bucket is included too, so per-condition
+    models can also rescore the merged-run train-good outliers."""
+    if condition == "merged":
+        cond_manifest = build_merged_manifest(manifest)
+        buckets = split_rows(cond_manifest, condition)
+    else:
+        cond_manifest = manifest[manifest.condition == condition]
+        buckets = split_rows(manifest, condition, crop_rects)
+    pool = pd.concat([buckets["val"], buckets["test"], buckets["gray"],
+                      buckets["train"]])
+    base = pool.rel_path.map(lambda p: Path(p).name)
+    cond_names = set(cond_manifest[cond_manifest.in_poc].rel_path.map(lambda p: Path(p).name))
+    rows = pool[base.isin(names)].copy()
+    missing = (names & cond_names) - set(base)
+    if missing:
+        raise ValueError(f"{condition}: target images not scored in the run: {sorted(missing)}")
+    return rows
+
+
+def save_heatmap(rec, cfg, poc, thr, out_dir):
+    row, cmap, score = rec["row"], rec["cmap"], rec["score"]
+    S = cfg["input_size"]
+    img = load_frame(ROOT / row.rel_path, row, rotation=bool(cfg["rotation"]),
+                     crop=bool(cfg["crop"]), resize=S)
+    verdict = "ANOMALIA" if score >= thr else "ok"
+    fig, ax = plt.subplots(figsize=(7, 7))
+    ax.imshow(img, cmap="gray")
+    ax.imshow(cmap, cmap="jet", alpha=0.40)
+    ax.set_title(f"{Path(row.rel_path).name}\nscore {score:.2f} vs soglia {thr:.2f} -> {verdict}",
+                 fontsize=8)
+    ax.axis("off")
+    fig.savefig(out_dir / f"{Path(row.rel_path).stem}_heat.png", dpi=110,
+                bbox_inches="tight")
+    plt.close(fig)
+
+
+def main():
+    set_seed(42)
+    manifest, crop_rects = framing.ensure(load_manifest(ROOT), ROOT,
+                                          ROOT / "poc_output" / "framing.csv")
+    good_names, border_names = target_names()
+    print(f"target images: {len(good_names)} good outliers + {len(border_names)} borderline")
+
+    for m in MODELS:
+        run_dir = ROOT / "poc_output" / "runs" / m["run"]
+        cfg_json = json.loads((run_dir / "config.json").read_text())
+        metrics = json.loads((run_dir / "metrics.json").read_text())
+        thr = metrics["threshold"]
+        cfg, poc = cfg_json["config"], PocConfig(**cfg_json["poc"])
+        names = good_names | border_names
+        rows = rows_for_model(manifest, m["condition"], crop_rects, names)
+        print(f"\n=== {m['key']}: scoring {len(rows)} images @ input {cfg['input_size']} "
+              f"(soglia {thr})")
+        extractor = patchcore.PatchFeatureExtractor(
+            poc.backbone, tuple(cfg["layers"])).to(patchcore.DEVICE).eval()
+        bank = load_bank(ROOT / "poc_output" / "banks" / cfg_json["bank"],
+                         expected_recipe=cfg_json["recipe"])
+        recs = score_rows(rows, ROOT, extractor, bank, cfg, poc)
+
+        out_dir = OUT / m["key"]
+        out_dir.mkdir(parents=True, exist_ok=True)
+        table = []
+        for rec in recs:
+            row, score = rec["row"], rec["score"]
+            is_an = bool(score >= thr)
+            table.append({"rel_path": row.rel_path,
+                          "subset": row.subset, "split": row.split,
+                          "score": round(float(score), 4), "threshold": thr,
+                          "verdict": "ANOMALIA" if is_an else "ok"})
+            save_heatmap(rec, cfg, poc, thr, out_dir)
+        res = pd.DataFrame(table).sort_values("score", ascending=False)
+        res.to_csv(out_dir / "scores.csv", index=False)
+        n_an = int((res.verdict == "ANOMALIA").sum())
+        print(f"{m['key']}: {n_an}/{len(res)} categorizzate ANOMALIA "
+              f"-> {out_dir / 'scores.csv'}")
+
+
+if __name__ == "__main__":
+    main()
