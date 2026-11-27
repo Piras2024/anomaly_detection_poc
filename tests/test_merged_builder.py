@@ -209,3 +209,20 @@ def test_good_never_straddle_trays_scraps_may():
     val_trays_scrap = set(scrap[scrap.split == "val"].tray)
     test_trays = set(scrap[scrap.split == "test"].tray)
     assert val_trays_scrap & test_trays  # scraps straddle: the bank never sees them
+
+
+def test_bucket_counts_reads_one_split_rows_result():
+    buckets = {"train": pd.DataFrame([{"x": 1}, {"x": 2}]),
+               "val": pd.DataFrame([{"subset": "good"}, {"subset": "scrap"},
+                                    {"subset": "good"}]),
+               "test": pd.DataFrame([{"subset": "scrap"}]),
+               "gray": pd.DataFrame([{"subset": "dubbio"}])}
+    assert intake.bucket_counts(buckets) == {"train_good": 2, "val_good": 2,
+                                             "val_anomaly": 1, "test_anomaly": 1,
+                                             "gray": 1}
+
+
+def test_bucket_counts_on_the_builder_output_match_the_spec_pins():
+    merged = intake.build_merged_manifest(replica_manifest())
+    counts = intake.bucket_counts(intake.split_rows(merged, "merged"))
+    assert counts == intake.MERGED_EXPECTED_COUNTS

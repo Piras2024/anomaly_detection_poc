@@ -84,6 +84,19 @@ def test_gray_zone_report_returns_none_without_gray_split():
     assert gray_zone_report(res, 0.02) is None
 
 
+def test_gray_zone_report_explicit_threshold_used_directly():
+    rep = gray_zone_report(scores_frame(), threshold=150.0)
+    assert rep == {"total": 3, "flagged": 2, "threshold": 150.0,
+                   "paths": ["g2.png", "g3.png"]}
+
+
+def test_gray_zone_report_explicit_threshold_skips_the_quantile_rule():
+    res = scores_frame()
+    res = res[res.bucket != "val"]  # no val-good: the quantile rule would raise
+    rep = gray_zone_report(res, threshold=150.0)
+    assert rep["flagged"] == 2 and rep["threshold"] == 150.0
+
+
 def test_rank_rule_opt_in_matches_empirical_fpr_arithmetic():
     q = evaluate_run(scores_frame(), 0.02)
     r = evaluate_run(scores_frame(), 0.02, rule="rank")
