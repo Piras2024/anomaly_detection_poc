@@ -8,9 +8,10 @@ bounded patch pool (RAM guard) -> greedy farthest-point coreset -> memory bank.
 Test patches are scored by chunked exact k-NN distance to the bank.
 
 Grayscale input is replicated to 3 ImageNet-normalized channels (data are
-8-bit gray). With `rotation=True` the dataset warps each frame to the
-canonical bolt-hole orientation first (framing.load_aligned; same prep-time
-rule as crop/resize). Every bank carries its bank recipe — the prep-time rule
+8-bit gray). Every frame is prepared by one call into
+preprocessing.load_frame — decode, canonical rotation to the bolt-hole
+orientation, registered crop, square resize (the prep-time rule's owner).
+Every bank carries its bank recipe — the prep-time rule
 its data was prepared under plus its fit parameters (backbone, layers, tiling,
 rotation, geometry, crop, tile pad, framing pipeline version, coreset mode,
 coreset size + epoch cap or ratio, pool seed, pool caps) — stored as the bank
@@ -28,16 +29,15 @@ from pathlib import Path
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import numpy as np
-import pandas as pd
 import torch
 import torch.nn.functional as F
 import torchvision
-from PIL import Image
 from torch import nn
 from torch.utils.data import DataLoader, Dataset
 from tqdm.auto import tqdm
 
-from framing import PIPELINE_VERSION, load_aligned
+from framing import FRAME_H, FRAME_W, PIPELINE_VERSION
+from preprocessing import load_frame
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 MEAN = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
@@ -67,7 +67,7 @@ class PocImageDataset(Dataset):
     positional index)."""
 
     def __init__(self, rows, input_size, root, mean=None, std=None,
-                 frame_w=2592, frame_h=1944, rotation=False):
+                 frame_w=FRAME_W, frame_h=FRAME_H, rotation=False):
         self.rows = list(rows.itertuples())
         self.size = input_size
         self.root = Path(root)
@@ -81,17 +81,9 @@ class PocImageDataset(Dataset):
 
     def __getitem__(self, i):
         r = self.rows[i]
-        if self.rotation:
-            img = load_aligned(self.root / r.rel_path, r)
-        else:
-            img = Image.open(self.root / r.rel_path).convert("L")
-        w = getattr(r, "crop_w", float("nan"))
-        if pd.notna(w) and w > 0:
-            x, y = int(r.crop_x), int(r.crop_y)
-            img = img.crop((x, y, min(self.frame_w, x + int(w)), min(self.frame_h, y + int(w))))
-        img = img.resize((self.size, self.size), Image.BILINEAR)
-        arr = np.asarray(img, dtype=np.float32) / 255.0
-        t = torch.from_numpy(arr).unsqueeze(0).repeat(3, 1, 1)
+        arr = load_frame(self.root / r.rel_path, r, rotation=self.rotation, crop=True,
+                         resize=self.size)
+        t = torch.from_numpy(arr.astype(np.float32) / 255.0).unsqueeze(0).repeat(3, 1, 1)
         return (t - self.mean) / self.std, i
 
 

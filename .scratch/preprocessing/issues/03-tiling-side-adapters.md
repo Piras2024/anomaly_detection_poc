@@ -16,17 +16,17 @@ helpers and drops the loader plus its now-dead decode/warp imports.
 
 **Blocked by:** 01 (preprocessing module).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] `scoring.py` tiled path: frame loading via `load_frame`; crop/rotation flags from
+- [x] `scoring.py` tiled path: frame loading via `load_frame`; crop/rotation flags from
       cfg as today; tile geometry, offsets, canvas, top-k, latency attribution unchanged
-- [ ] `runner.py` tiled bank-fit loop: frame loading via `load_frame` (rotation off);
+- [x] `runner.py` tiled bank-fit loop: frame loading via `load_frame` (rotation off);
       the defensive crop-fallback block stays; nothing else moves
-- [ ] `pixel_baseline.py` median_template: frame loading via `load_frame` (rotation flag
+- [x] `pixel_baseline.py` median_template: frame loading via `load_frame` (rotation flag
       straight through); region/project logic untouched
-- [ ] `tiling.py`: load_gray deleted; dead imports removed; module docstring no longer
+- [x] `tiling.py`: load_gray deleted; dead imports removed; module docstring no longer
       claims prep ownership
-- [ ] Existing suites stay green unchanged (scoring-seam, median-template, runner
+- [x] Existing suites stay green unchanged (scoring-seam, median-template, runner
       artifacts) via the direct command (see Comments)
 
 ## Comments
@@ -39,3 +39,5 @@ helpers and drops the loader plus its now-dead decode/warp imports.
   — this spec's integration branch is based on it, so all callers are in-tree.
 - Runtime: conda env `anomaly-poc`; suite via
   `/home/matteopiras/miniconda3/envs/anomaly-poc/bin/python tests/mini_pytest.py tests`.
+
+- Resolved (implementer, ticket 03): every load_gray caller switched to `preprocessing.load_frame` — scoring.py's tiled path (flags straight through, row always travels; tile-keep offsets re-derived as `rect = crop_of(row) if crop else None`, equivalent pairing), runner.py's tiled bank-fit loop (rotation off, defensive crop-fallback block untouched), pixel_baseline.py's median_template (rotation flag straight through, NaN sentinel → full frame inside the seam). tiling.py: load_gray deleted with its dead PIL/load_aligned imports; docstring claims only tile geometry/tensor helpers. New tests/test_tiled_crop_prep.py: 2 characterization tests for the previously uncovered tiled crop=True path (registered rect + crop-origin bbox translation), pinned green on pre-migration code first. Suite: 47 passed / 0 failed post-merge, existing test files unchanged. Note: flags-straight-through means a hypothetical tiled cfg with rotation=True now warps unresolved-crop rows too — unreachable, validate_design rejects rotation on tiling entries.

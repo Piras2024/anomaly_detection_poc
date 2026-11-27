@@ -31,20 +31,20 @@ columns — both attribute styles must work.
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] `preprocessing.py` new module: public `load_frame(path, row, *, rotation=False,
+- [x] `preprocessing.py` new module: public `load_frame(path, row, *, rotation=False,
       crop=True, resize=None)`; module docstring owns the prep-time-rule statement and
       records the naming split (module name vs GLOSSARY concept)
-- [ ] Semantics: decode → gray; rotation=True → framing.load_aligned (angle-0/NaN
+- [x] Semantics: decode → gray; rotation=True → framing.load_aligned (angle-0/NaN
       fallback passthrough, background-median fill); crop=True → row's rect via
       framing.crop_of (NaN sentinel → no crop), clamped to frame bounds; resize=int →
       exact square, bilinear; crop=False → no crop; returns numpy grayscale array
-- [ ] Warp stays in framing (no PIPELINE_VERSION or version logic added here); no
+- [x] Warp stays in framing (no PIPELINE_VERSION or version logic added here); no
       normalization or tensor construction in the module
-- [ ] tests/test_preprocessing.py: all six spec cases, black-box, synthetic PNGs in a
+- [x] tests/test_preprocessing.py: all six spec cases, black-box, synthetic PNGs in a
       temp dir, CPU
-- [ ] Full suite green via the direct command (see Comments)
+- [x] Full suite green via the direct command (see Comments)
 
 ## Comments
 
@@ -60,3 +60,14 @@ columns — both attribute styles must work.
   `/home/matteopiras/miniconda3/envs/anomaly-poc/bin/python tests/mini_pytest.py tests`
   (`just` crashes in this sandbox — DBus transient-scope; pytest is not pip-installable).
   Tests are written in canonical pytest style and collected by tests/mini_pytest.py.
+- Resolved (implementer, ticket 01): new `preprocessing.py` owning the prep-time rule
+  behind one public function `load_frame(path, row, *, rotation=False, crop=True,
+  resize=None) -> grayscale numpy array`, composing `framing.load_aligned` (canonical
+  warp, angle-0 fallback, background-median fill), `framing.crop_of` (NaN sentinel → no
+  crop) and `framing.FRAME_W/FRAME_H` (crop clamp); bilinear exact-square resize; no
+  version logic, no normalization/tensor code, import-safe. Tests
+  `tests/test_preprocessing.py`: all six spec cases black-box on synthetic gray PNGs in a
+  temp dir, CPU, both row styles (pandas Series + itertuples). Suite: 42 passed / 0
+  failed, re-run green after the integration merge. Red-first held for
+  passthrough/crop/resize; sentinel and fill cases proven discriminating by mutation
+  checks.

@@ -100,11 +100,21 @@ def assert_artifacts_match_seam(run_dir, banks, root, manifest, cfg, tiled):
     for i, rec in enumerate(recs):
         assert test_res.score[i] == rec["score"]
 
+    # Maps contract (robust-pooling era): the sampled test maps plus the
+    # top-N val-good maps (worst false positives), test sample first.
+    val_rows = manifest[(manifest.subset == "good")
+                        & (manifest.split == "val")].reset_index(drop=True)
+    val_recs = score_rows(val_rows, root, BlockMeanExtractor(), bank, cfg,
+                          runner.PocConfig(backbone="fake_block_mean"))
+    good_recs = sorted(val_recs, key=lambda r: r["score"],
+                       reverse=True)[:runner.GOOD_MAPS_TOP_N]
+    map_recs = list(recs) + good_recs
+
     with open(run_dir / "maps_index.json") as f:
-        assert json.load(f) == [rec["row"].rel_path for rec in recs]
+        assert json.load(f) == [rec["row"].rel_path for rec in map_recs]
     npz = np.load(run_dir / "maps.npz")
-    assert set(npz.files) == {f"map_{i:03d}" for i in range(len(recs))}
-    for i, rec in enumerate(recs):
+    assert set(npz.files) == {f"map_{i:03d}" for i in range(len(map_recs))}
+    for i, rec in enumerate(map_recs):
         expected = rec["cmap"][::4, ::4] if tiled else rec["cmap"]
         stored = npz[f"map_{i:03d}"]
         assert stored.dtype == np.float16

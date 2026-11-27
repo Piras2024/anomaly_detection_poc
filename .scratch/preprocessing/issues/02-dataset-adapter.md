@@ -15,18 +15,18 @@ adapters.
 
 **Blocked by:** 01 (preprocessing module).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] `PocImageDataset.__getitem__`: prep via `load_frame(root/rel_path, row,
+- [x] `PocImageDataset.__getitem__`: prep via `load_frame(root/rel_path, row,
       rotation=self.rotation, crop=True, resize=self.size)` + existing normalize-to-tensor
       tail; constructor signature unchanged; no behavior change for any current caller
       (poc_image_loader, global fit path, scoring seam global path)
-- [ ] patchcore.py docstring updated: the prep-time rule sentence references the prep
+- [x] patchcore.py docstring updated: the prep-time rule sentence references the prep
       module; no other patchcore changes
-- [ ] A focused test proves the dataset path and the seam agree (a synthetic PNG in a
+- [x] A focused test proves the dataset path and the seam agree (a synthetic PNG in a
       temp dir: the dataset's returned tensor equals the normalized `load_frame` output),
       reusing the prior-art fake/fixture style
-- [ ] Full suite green via the direct command (see Comments)
+- [x] Full suite green via the direct command (see Comments)
 
 ## Comments
 
@@ -37,3 +37,4 @@ adapters.
   mini_pytest shim).
 - Runtime: conda env `anomaly-poc`; suite via
   `/home/matteopiras/miniconda3/envs/anomaly-poc/bin/python tests/mini_pytest.py tests`.
+- Resolved (implementer, ticket 02): `PocImageDataset.__getitem__` is one prep call (`load_frame(root/rel_path, row, rotation=self.rotation, crop=True, resize=self.size)`) + the existing normalize-to-tensor tail; constructor signature unchanged (`frame_w`/`frame_h` kept, now inert — clamping owned by the seam); module docstring points at `preprocessing.load_frame`. New `tests/test_dataset_prep.py`: dataset tensor == normalized seam output (NaN-crop and registered-crop rows), rotation flag reaches the seam, constructor dims inert. Suite: 45 passed / 0 failed (×4 runs), green after the integration merge. Red-first held via the inertness test against the old clamping.

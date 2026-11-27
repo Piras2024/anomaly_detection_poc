@@ -25,12 +25,14 @@ TOL = 1e-4
 
 
 class FakePoc:
-    """Duck-typed PocConfig: the seam reads only these three fields."""
+    """Duck-typed PocConfig: the seam reads only these fields."""
 
-    def __init__(self, tile_topk=3, tile_pad_px=100, score_sigma=4.0):
+    def __init__(self, tile_topk=3, tile_pad_px=100, score_sigma=4.0,
+                 score_pool="max"):
         self.tile_topk = tile_topk
         self.tile_pad_px = tile_pad_px
         self.score_sigma = score_sigma
+        self.score_pool = score_pool
 
 
 def norm_gray(g):
