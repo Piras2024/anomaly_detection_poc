@@ -27,7 +27,7 @@ CX = BBOX[0] + BBOX[2] / 2 - CROP[0]    # piece center in crop coords: 420.0
 CY = BBOX[1] + BBOX[2] / 2 - CROP[1]    # 380.0
 R = BBOX[2] / 2                         # 300.0
 R_IN, R_OUT = 0.85, 1.06
-H_IN, H_OUT = 0.235, 0.265
+H_IN, H_OUT = 0.25, 0.34
 
 KEYS = {"anello_esterno", "anello_interno", "satellite"}
 
@@ -47,7 +47,7 @@ def test_region_dict_has_exactly_the_two_rings_and_satellite():
         assert m.dtype == bool
         assert m.shape == (SIZE, SIZE)
     assert not masks["satellite"].any()     # clean piece: no holes, no exclusion
-    # The piece center sits in no ring: the inner band starts at 0.235 r, the
+    # The piece center sits in no ring: the inner band starts at 0.25 r, the
     # outer at 0.85 r.
     assert not masks["anello_esterno"][int(CY), int(CX)]
     assert not masks["anello_interno"][int(CY), int(CX)]
@@ -66,16 +66,16 @@ def test_outer_ring_bounds_honored_about_the_piece_center():
 
 def test_inner_ring_bounds_honored_about_the_piece_center():
     masks = region_masks(manifest_row(), piece_image())
-    # Cardinal rays: flips at h_in*r = 70.5 and h_out*r = 79.5 (0.235 / 0.265
-    # of the 300 px piece radius) — the band [0.94, 1.06] x the measured hole
-    # edge at 0.25 r, almost entirely on the rim surface.
+    # Cardinal rays: flips at h_in*r = 75 and h_out*r = 102 (0.25 / 0.34
+    # of the 300 px piece radius) — the band [1.00, 1.36] x the measured hole
+    # edge at 0.25 r, entirely on the rim surface.
     for off, inside in [(int(H_IN * R) - 4, False), (int(H_IN * R) + 4, True),
                         (int(H_OUT * R) - 4, True), (int(H_OUT * R) + 4, False)]:
         for y, x in cardinal_points(off):
             assert bool(masks["anello_interno"][y, x]) is inside
-    # The center is NOT in anello_interno; a point at 0.25 r is.
+    # The center is NOT in anello_interno; a point at 0.28 r is.
     assert not masks["anello_interno"][int(CY), int(CX)]
-    assert masks["anello_interno"][int(CY), int(CX) + int(0.25 * R)]
+    assert masks["anello_interno"][int(CY), int(CX) + int(0.28 * R)]
 
 
 def test_satellite_exclusion_disk_covers_hole_plus_margin():
@@ -91,27 +91,30 @@ def test_satellite_exclusion_disk_covers_hole_plus_margin():
 
 
 def test_satellite_exclusion_applied_to_every_region():
-    # One hole inside each band (the inner at 0.24 r, the outer at 0.87 r —
+    # One hole inside each band (the inner at 0.28 r, the outer at 0.87 r —
     # both inside the framing hole-radius filter [0.2R, 0.9R]): each drops out
     # of its region, the mirrored point across the piece center stays in.
-    hx_in, hx_out = int(CX + 0.24 * R), int(CX + 0.87 * R)
+    hx_in, hx_out = int(CX + 0.28 * R), int(CX + 0.87 * R)
     masks = region_masks(manifest_row(),
                          piece_image(holes=[(30, hx_in, CY), (30, hx_out, CY)]))
     assert masks["satellite"][int(CY), hx_in]
     assert masks["satellite"][int(CY), hx_out]
-    assert not masks["anello_interno"][int(CY), hx_in]      # 0.24 r is in-band
+    assert not masks["anello_interno"][int(CY), hx_in]      # 0.28 r is in-band
     assert masks["anello_interno"][int(CY), int(2 * CX - hx_in)]
     assert not masks["anello_esterno"][int(CY), hx_out]     # 0.87 r is in-band
     assert masks["anello_esterno"][int(CY), int(2 * CX - hx_out)]
 
 
 def test_content_cannot_drag_the_rings():
-    # The retired bordino bait: a dark bar through the crop center, crossing
-    # the inner band (rr ~78 at (400, 345), mid-band ~0.25 r). Pure geometry
-    # about the piece center: both rings pixel-identical to the clean piece's
-    # — content cannot drag its own region mask.
-    barred_img = piece_image(bars=[(0, 420, 395, 405)])
-    assert barred_img[400, 345] == 40       # the bait really crosses the band
+    # The retired bordino bait: a dark stub through the crop center, crossing
+    # the inner band (rr ~78 at (400, 495), just inside the band's inner edge
+    # 0.25 r) — while its centroid (~0.15 r) stays under the satellite
+    # hole-radius filter [0.2 R, 0.9 R], so the content creates no exclusion
+    # disk and the comparison isolates the rings' content-freedom. Pure
+    # geometry about the piece center: both rings pixel-identical to the
+    # clean piece's — content cannot drag its own region mask.
+    barred_img = piece_image(bars=[(420, 500, 395, 405)])
+    assert barred_img[400, 495] == 40       # the bait really crosses the band
     clean = region_masks(manifest_row(), piece_image())
     barred = region_masks(manifest_row(), barred_img)
     assert np.array_equal(barred["anello_interno"], clean["anello_interno"])
@@ -122,14 +125,14 @@ def test_nan_bbox_builds_both_rings_on_the_fallback_radius():
     # NaN bbox_d: geometry on the crop rect with the recorded ~730 radius. Its
     # 0.85r = 620 clears every corner of the crop (max rr ~566), so
     # anello_esterno is empty on the fixed crop rect; the inner band
-    # 0.235-0.265r (~172-193 px) is a non-empty ring about the crop center.
+    # 0.25-0.34r (~182-248 px) is a non-empty ring about the crop center.
     masks = region_masks(manifest_row(bbox=(np.nan, np.nan, np.nan)), piece_image())
     assert not masks["anello_esterno"].any()
     assert not masks["satellite"].any()
     assert not masks["anello_interno"][400, 400]
-    assert masks["anello_interno"][400, 400 + 182]
-    for off, inside in [(int(0.235 * 730) - 4, False), (int(0.235 * 730) + 4, True),
-                        (int(0.265 * 730) - 4, True), (int(0.265 * 730) + 4, False)]:
+    assert masks["anello_interno"][400, 400 + 215]          # mid-band ~0.295 r
+    for off, inside in [(int(0.25 * 730) - 4, False), (int(0.25 * 730) + 4, True),
+                        (int(0.34 * 730) - 4, True), (int(0.34 * 730) + 4, False)]:
         assert bool(masks["anello_interno"][400, 400 + off]) is inside
 
 

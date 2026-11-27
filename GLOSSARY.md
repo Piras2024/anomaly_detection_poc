@@ -25,8 +25,8 @@ The geometric ring 0.85–1.06 × the piece radius about the piece center, where
 _Avoid_: ring, rim, border, anello
 
 **anello_interno**:
-The geometric ring 0.235–0.265 × the piece radius about the piece center ([0.94, 1.06] × the
-central-hole edge at ≈ 0.25 r), almost entirely on the rim surface where drilling bave appear;
+The geometric ring 0.25–0.34 × the piece radius about the piece center ([1.00, 1.36] × the
+central-hole edge at ≈ 0.25 r), the crown of surface around the hole where drilling bave appear;
 content-free geometry so a defect cannot drag its own mask.
 _Avoid_: hole rim, bordino, inner ring
 
