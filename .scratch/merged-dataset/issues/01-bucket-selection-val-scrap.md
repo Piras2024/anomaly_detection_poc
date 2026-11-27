@@ -11,7 +11,7 @@ exactly as they are. The runner and night pipeline are not modified.
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 - [ ] A scrap marked `split=val` lands in the val bucket (black-box: `split_rows` in/out)
 - [ ] Scraps without an explicit val mark (split=test or any other mark) keep flowing to test
