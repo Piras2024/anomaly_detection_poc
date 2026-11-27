@@ -127,3 +127,15 @@ duplicated notebook-side; module import checks in the anomaly-poc env; seam
 signatures checked against the calls; `just test` = 140 passed / 0 failed.
 Not validable here: the actual run, bank cache behavior on real data, and the
 printed verdicts (Phase B).
+
+## Comments
+
+2026-11-27 (coordinator): Phase B (GPU execution) handed to the user — the
+first execution attempt hit CUDA OOM (an idle interactive kernel held 9.3 of
+12 GiB) and the user took over: they will free the GPU and run
+`run_merged_experiment.ipynb` themselves. The auto-retry was cancelled; the
+notebook is merged on `merged-dataset` (merge `3cdb333`) and awaits the user's
+run. Execution of a kernelspec gotcha worth keeping: run nbconvert with
+`--ExecutePreprocessor.kernel_name=anomaly-poc` (a user kernelspec with the
+env python's absolute argv) — the env's bare `jupyter` shim falls through to
+the system nbconvert/python otherwise.
