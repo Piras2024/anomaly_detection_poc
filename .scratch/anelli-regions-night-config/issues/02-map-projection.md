@@ -1,6 +1,6 @@
 # 02: projection — both rings geometric on the map grid
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 **What to build:** the projection change of the spec (`.scratch/anelli-regions-night-config/spec.md`, §Implementation Decisions "Deletions (module)" last bullet + "Region set (module)") in `pixel_baseline.project_masks`, plus its test file rewrite.
 
