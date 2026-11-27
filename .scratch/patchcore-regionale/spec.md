@@ -1,3 +1,5 @@
+> [2026-11-27] Superseded by .scratch/anelli-regions-night-config/spec.md: the region set is now anello_esterno/anello_interno/anelli (faccia and bordino retired), and the regional notebook rescores the night's c6 / c4g1696 banks.
+
 # Spec — `patchcore_regionale.ipynb`: PatchCore guidato dalla diagnosi della baseline
 
 Data: 2026-11-25 · Provenienza: sessione di grilling (decisioni Q1–Q11 confermate dall'utente, vedi §2)
