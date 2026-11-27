@@ -5,11 +5,12 @@ black-box through pixel_baseline's template + scoring surface.
 The template is the per-pixel median of a seeded train-good sample with the
 frame-clipped rows excluded, built per rotation state (rotation=True through
 the aligned loader). The scorer is the max under the mask of the gaussian-
-smoothed absolute difference. The faccia/anello/bordi variants compose the
-scorer with the masks from region_masks (bordi = anello | bordino). Every
-assertion is independent oracle arithmetic — uniform plateaus, the exact
-90-degree warp, per-pixel medians of constant frames — never the code's own
-pipeline. No GPU, no dataset, no real images."""
+smoothed absolute difference. The anelli variant composes the scorer with the
+pure-geometry masks from region_masks through region_variant_mask (anelli =
+anello_esterno | anello_interno). Every assertion is independent oracle
+arithmetic — uniform plateaus, the exact 90-degree warp, per-pixel medians of
+constant frames — never the code's own pipeline. No GPU, no dataset, no real
+images."""
 import tempfile
 from pathlib import Path
 
@@ -87,40 +88,46 @@ def variant_row():
                       "crop_x": V_CROP[0], "crop_y": V_CROP[1], "crop_w": V_CROP[2]})
 
 
-def variant_piece(with_bar):
+def variant_piece(ring=False, spot=False, bar=False):
     """Synthetic crop on the uniform-180 background the template holds: a
-    dark central bar (the bordino component, iff with_bar), a dark ring
-    defect at 0.95 r, a bright faccia defect at 0.4 r."""
+    dark ring defect at 0.95 r (inside the anello_esterno band), a dark spot
+    at 0.24 r (inside the anello_interno band 0.21-0.27 r) and the retired
+    bordino bait — a dark bar through the crop center that the pure-geometry
+    anelli mask must ignore."""
     yy, xx = np.mgrid[0:V_SIZE, 0:V_SIZE]
     img = np.full((V_SIZE, V_SIZE), 180, np.uint8)
-    if with_bar:
-        img[400:417, 370:431] = 0
-    img[np.hypot(xx - (VX + 285), yy - VY) <= 12] = 30
-    img[np.hypot(xx - (VX + 120), yy - VY) <= 12] = 255
+    if bar:
+        img[390:405, 375:426] = 0
+    if ring:
+        img[np.hypot(xx - (VX + 285), yy - VY) <= 12] = 30
+    if spot:
+        img[np.hypot(xx - (VX + 72), yy - VY) <= 12] = 90
     return img
 
 
 def test_region_variants_score_through_region_masks():
-    # Diffs vs the uniform-180 template: bar 180, ring defect 150, faccia spot
-    # 75. The bar carries the crop center (so it is the bordino component) and
-    # stays under 0.85 r; the ring defect sits at 0.95 r inside the ring band
-    # and its halo (8 px at sigma=2) never reaches faccia (265 > 255); every
-    # plateau sits >= 8 px inside its edges, so each score is an exact value.
-    # None of the dark features passes the satellite area filter, so the
-    # region masks carry no exclusion disks here.
+    # Diffs vs the uniform-180 template: bar 180, ring defect 150, spot 90.
+    # The ring defect sits at 0.95 r inside the outer band (255-318 px), the
+    # spot at 0.24 r inside the inner band (63-81 px). Each disc's plateau is
+    # exact at its center (radius 12 covers the square kernel's half-diagonal,
+    # 11.3 px at sigma=2) and its halo dies 8 px out: ring and spot are 170+
+    # px apart, the bar stays >= 12 px inside the inner band's edge, and every
+    # dark feature is sub-area for the satellite filter, so no exclusion
+    # disks appear.
+    # The four pins through region_variant_mask(masks, "anelli"): ring-only
+    # -> the ring defect's plateau (anello_esterno is in the union), spot-only
+    # -> the spot's plateau (anello_interno is in the union), both -> the max
+    # of the two, bar-only -> baseline 0 (content-free geometry: the mask
+    # cannot be dragged by center content).
     med = np.full((V_SIZE, V_SIZE), 180, np.uint8)
-    for with_bar, faccia, anello, bordi in [(True, 180.0, 150.0, 180.0),
-                                            (False, 75.0, 150.0, 150.0)]:
-        img = variant_piece(with_bar)
+    for piece, expected in [(dict(ring=True), 150.0),
+                            (dict(spot=True), 90.0),
+                            (dict(ring=True, spot=True), 150.0),
+                            (dict(bar=True), 0.0)]:
+        img = variant_piece(**piece)
         masks = region_masks(variant_row(), img)
-        assert abs(med_diff_score(img, med, masks["faccia"], 2.0) - faccia) < 1e-6
-        assert abs(med_diff_score(img, med, masks["anello"], 2.0) - anello) < 1e-6
-        # bordi = anello | bordino, pinned through region_variant_mask: with
-        # the bar it sees the bordino plateau too and jumps to 180; without
-        # it bordino falls back to the (dilated) ring-defect component and
-        # bordi stays at anello's 150.
-        bordi_mask = region_variant_mask(masks, "bordi")
-        assert abs(med_diff_score(img, med, bordi_mask, 2.0) - bordi) < 1e-6
+        anelli = region_variant_mask(masks, "anelli")
+        assert abs(med_diff_score(img, med, anelli, 2.0) - expected) < 1e-6
 
 
 def test_template_excludes_frame_clipped_rows():
