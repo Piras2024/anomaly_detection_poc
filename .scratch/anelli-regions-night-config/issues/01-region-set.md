@@ -1,6 +1,6 @@
 # 01: region set — two geometric rings in `pixel_baseline.region_masks`
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 **What to build:** the module-level region-set change of the spec (`.scratch/anelli-regions-night-config/spec.md`, §Implementation Decisions "Region set (module)" + "Deletions (module)") in `pixel_baseline.py`, plus its test file rewrite.
 
