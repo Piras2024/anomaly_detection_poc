@@ -12,7 +12,7 @@ stays the only input.
 
 **Blocked by:** 02 (the recalibration calls the F1-max threshold function).
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 - [ ] Pure helper: scores DataFrame in → recalibrated metrics out (FPR, generic recall,
       AUROC at the F1-max threshold), no file I/O inside
