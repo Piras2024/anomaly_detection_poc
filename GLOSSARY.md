@@ -36,9 +36,8 @@ defined once in `pixel_baseline.region_variant_mask`.
 _Avoid_: rings, region set
 
 **Satellite holes**:
-The four identical rotating bolt holes around the piece, excluded from every region's
-score because they are positioning noise, not defects.
-_Avoid_: fori satelliti, satellite holes' noise
+_Retired_ 2026-11-27: the exclusion retired — the rings are geometric and the satellites
+live outside them — see `.scratch/anelli-regions-night-config/spec.md`.
 
 **Retired**:
 **Faccia** and **Bordino**, retired 2026-11-27 — the region set is anello_esterno /
