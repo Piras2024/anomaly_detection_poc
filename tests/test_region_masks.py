@@ -3,7 +3,8 @@
 
 One call per image from a manifest row (+ the decoded prep-time crop) returns
 exactly the three region masks the study speaks — anello_esterno (the outer
-ring), anello_interno (the hole-rim band) and the satellite exclusion. Both
+ring), anello_interno (the inner band around the measured hole edge) and the
+satellite exclusion. Both
 rings are pure geometry about the piece center: content (dark bars, the
 retired bordino bait) cannot drag a mask. The synthetic piece is a bright disc
 on a background with optional dark satellite holes and bars; every assertion

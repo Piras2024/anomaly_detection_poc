@@ -118,9 +118,9 @@ def region_masks(row, img, r_in=0.85, r_out=1.06, h_in=0.21, h_out=0.27,
 
     - "anello_esterno": the outer ring, r_in * r <= rr <= r_out * r about the
       piece center;
-    - "anello_interno": the hole-rim ring, h_in * r <= rr <= h_out * r about
-      the piece center — the band hugging the measured central-hole rim,
-      whose outer edge sits at ~0.25 r;
+    - "anello_interno": the inner geometric ring, h_in * r <= rr <=
+      h_out * r about the piece center — the band around the measured
+      central-hole edge at ~0.25 r;
     - "satellite": the exclusion disks, one per detected hole with radius
       r_hole + sat_margin_px (r_hole from the hole's equivalent-area radius).
 
@@ -169,7 +169,8 @@ def med_diff_score(img, med, mask, sigma):
     """Score of one image against the median template: the max under `mask`
     of the gaussian-smoothed (sigma px) absolute difference. The region
     variants come from composing this with `region_masks` through
-    `region_variant_mask` — bordi is anello | bordino — and the mask should
+    `region_variant_mask` — anelli is anello_esterno | anello_interno — and
+    the mask should
     carry the satellite exclusion (the region masks already do)."""
     d = ndimage.gaussian_filter(np.abs(img.astype(np.float32) - med), sigma)
     return float(d[mask].max())
