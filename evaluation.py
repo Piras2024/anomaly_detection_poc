@@ -64,6 +64,29 @@ def f1max_threshold(neg_scores, pos_scores):
     return float(cands[np.argmax(f1)])
 
 
+def recalibrate_f1max(res):
+    """Gate metrics for one run's scores DataFrame recalibrated under the
+    F1-max operating rule (merged-spec: the per-condition baselines re-judged
+    on the same rule as the merged run, no rerun). Negatives are the
+    validation-good scores, positives ALL scraps as one generic class — defect
+    tags are ignored, so the gate answers good-vs-anything-abnormal. The
+    threshold comes from f1max_threshold on the same candidate grid as the
+    run metrics; an image is rejected at s >= t. Returns threshold, empirical
+    FPR on val-good, generic scrap recall and image AUROC at that threshold,
+    rounded like the run metrics dicts (4 decimals, recall 3). Pure: a scores
+    frame in, a dict out, no file I/O; a run without val-good or without
+    scraps raises through f1max_threshold instead of returning vacuous
+    numbers."""
+    val = val_good_scores(res)
+    scrap = res[res.subset == "scrap"]
+    thr = f1max_threshold(val, scrap.score)
+    y = np.r_[np.zeros(len(val)), np.ones(len(scrap))]
+    s = np.r_[val, scrap.score]
+    return dict(threshold=round(thr, 4), fpr=round(float((val >= thr).mean()), 4),
+                recall=round(float((scrap.score >= thr).mean()), 3),
+                auroc=round(float(roc_auc_score(y, s)), 4))
+
+
 def val_good_scores(res):
     """Score Series of one run's validation-good images (glossary: validation-good)."""
     return res[(res.bucket == "val") & (res.subset == "good")].score
