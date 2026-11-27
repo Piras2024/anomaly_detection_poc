@@ -16,7 +16,7 @@ expected bucket counts loudly so a routing mistake cannot pass silently.
 
 **Blocked by:** 01 (bucket-count verification flows through the extended selection).
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 - [ ] Expected counts asserted in the builder (train-good 989, val-good 660 = 263+397,
       val-anomaly 151, test 151, gray 41 — scraps total 302 split 50/50)
