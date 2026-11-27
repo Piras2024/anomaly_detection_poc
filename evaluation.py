@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Evaluation for the PatchCore POC (study §4 go/no-go criteria).
 
-Threshold = (1 - FPR target) quantile of validation-good scores -> empirical
-FPR at or below target. Metrics per run: image AUROC (validation-good as
-negatives, scraps as positives), F1-max, per-defect-family recall at the
-threshold, empirical FPR, latency (median/p95 over warm scoring passes).
+Owns the operating threshold on validation-good scores under both rules —
+quantile (default) or rank = k-th highest score with k = floor(fpr_target ·
+n), see threshold() — and the go/no-go verdicts. Metrics per run: image
+AUROC (validation-good as negatives, scraps as positives), F1-max,
+per-defect-family recall at the threshold, empirical FPR, latency
+(median/p95 over warm scoring passes).
 
 Runs live in poc_output/runs/{timestamp}_{condition}_{config}/ with
 scores.csv + metrics.json; `summary_table` rebuilds the cross-run summary
@@ -20,11 +22,36 @@ import pandas as pd
 from sklearn.metrics import roc_auc_score
 
 
-def evaluate_run(res, fpr_target=0.02):
-    """Metrics dict for one run's scores DataFrame (as written by runner.run)."""
-    val = res[(res.bucket == "val") & (res.subset == "good")].score
+def threshold(val_scores, fpr_target, rule="quantile"):
+    """Operating threshold on validation-good scores: the (1 - fpr_target)
+    quantile (default) or the k-th highest score with k = floor(fpr_target * n).
+    Returns the unrounded value; rounding stays at the metric-dict edges."""
+    val = np.asarray(val_scores)
+    if val.size == 0:
+        raise ValueError("empty validation-good scores: threshold would be a silent NaN")
+    if rule == "quantile":
+        return float(np.quantile(val, 1 - fpr_target))
+    if rule == "rank":
+        k = int(np.floor(fpr_target * val.size))
+        if k < 1:
+            raise ValueError(f"rank rule with k < 1 (k = floor({fpr_target} * {val.size}) = {k}) "
+                             "rejects nothing; raise fpr_target")
+        return float(np.sort(val)[val.size - k])
+    raise ValueError(f"unknown rule {rule!r}; use 'quantile' or 'rank'")
+
+
+def val_good_scores(res):
+    """Score Series of one run's validation-good images (glossary: validation-good)."""
+    return res[(res.bucket == "val") & (res.subset == "good")].score
+
+
+def evaluate_run(res, fpr_target=0.02, rule="quantile"):
+    """Metrics dict for one run's scores DataFrame (as written by runner.run).
+    Operating threshold via threshold() — rule 'quantile' (default) or 'rank';
+    rounding stays at the metric-dict edges."""
+    val = val_good_scores(res)
     scrap = res[res.subset == "scrap"]
-    thr = float(np.quantile(val, 1 - fpr_target))
+    thr = threshold(val, fpr_target, rule)
     fpr = float((val >= thr).mean())
     y = np.r_[np.zeros(len(val)), np.ones(len(scrap))]
     s = np.r_[val, scrap.score]
@@ -40,6 +67,30 @@ def evaluate_run(res, fpr_target=0.02):
                 median_ms=round(float(lat.median()), 1) if len(lat) else None,
                 p95_ms=round(float(lat.quantile(0.95)), 1) if len(lat) else None,
                 **{f"recall_{k}": round(v, 3) for k, v in sorted(recall.items())})
+
+
+def go_no_go(metrics, auroc_min=0.95, recall_min=0.90, fpr_max=0.02):
+    """Per-criterion go/no-go verdicts for one metrics dict (study §4).
+
+    PASS/FAIL per criterion — image AUROC at auroc_min, recall per defect
+    family (every recall_* key except recall_untagged) at recall_min, and
+    empirical FPR at fpr_max — each with its observed value alongside, so an
+    audit shows which criterion failed instead of a single opaque pass/fail.
+    Zero recall families raises loudly: a metric-key rename must never
+    produce a vacuous PASS."""
+    families = [k for k in metrics if k.startswith("recall_") and k != "recall_untagged"]
+    if not families:
+        raise ValueError(f"no recall families in metrics (recall_* keys besides "
+                         f"recall_untagged): {sorted(metrics)}")
+
+    def verdict(observed, ok):
+        return {"verdict": "PASS" if ok else "FAIL", "observed": observed}
+
+    verdicts = {"auroc": verdict(metrics["auroc"], metrics["auroc"] >= auroc_min)}
+    for k in sorted(families):
+        verdicts[k] = verdict(metrics[k], metrics[k] >= recall_min)
+    verdicts["fpr"] = verdict(metrics["fpr"], metrics["fpr"] <= fpr_max)
+    return verdicts
 
 
 def summary_table(runs_dir):
@@ -66,9 +117,9 @@ def resb_sensitivity(res, fpr_target=0.02, manifest=None):
     scrap = res[res.subset == "scrap"]
     rc = manifest.set_index("rel_path").res_code.astype(str)
     val["resb"] = val.rel_path.map(rc).str.upper().str.startswith("B", na=False)
-    thr_all = float(np.quantile(val.score, 1 - fpr_target))
+    thr_all = threshold(val.score, fpr_target)
     val_clean = val[~val.resb]
-    thr_clean = float(np.quantile(val_clean.score, 1 - fpr_target))
+    thr_clean = threshold(val_clean.score, fpr_target)
     return {"n_resb": int(val.resb.sum()),
             "thr_all": thr_all, "thr_clean": thr_clean,
             "fpr_all": float((val.score >= thr_all).mean()),
@@ -83,8 +134,8 @@ def gray_zone_report(res, fpr_target=0.02):
     gray = res[res.split == "gray"]
     if len(gray) == 0:
         return None
-    val = res[(res.bucket == "val") & (res.subset == "good")].score
-    thr = float(np.quantile(val, 1 - fpr_target))
+    val = val_good_scores(res)
+    thr = threshold(val, fpr_target)
     flagged = gray[gray.score >= thr]
     return {"total": len(gray), "flagged": len(flagged), "threshold": thr,
             "paths": [Path(p).name for p in flagged.rel_path]}

@@ -45,6 +45,7 @@ from tqdm.auto import tqdm
 from evaluation import evaluate_run
 import framing
 from framing import crop_of
+import intake
 from patchcore import (
     DEVICE,
     MemoryBank,
@@ -250,10 +251,8 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
     print(banner)
 
     sub = manifest[(manifest.condition == condition) & manifest.in_poc].copy()
-    train_rows = sub[(sub.subset == "good") & (sub.split == "train") & ~sub.frame_clipped].copy()
-    val_rows = sub[(sub.subset == "good") & (sub.split == "val")].copy()
-    test_rows = sub[sub.subset == "scrap"].copy()
-    gray_rows = sub[sub.split == "gray"].copy()
+    buckets = intake.split_rows(manifest, condition, crop_rects if cfg["crop"] else None)
+    train_rows = buckets["train"]
 
     pool_max = default_pool_max(poc.pool_max_gpu, poc.pool_max_cpu)
     extractor = PatchFeatureExtractor(poc.backbone, tuple(cfg["layers"])).to(DEVICE).eval()
@@ -324,18 +323,12 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
             bank.bank, bank.meta = finalize_pool(pool_feats, recipe, pool_budget, DEVICE)
             save_bank(bank, bp)
 
-        for bucket, rows in [("val", val_rows), ("test", test_rows), ("gray", gray_rows)]:
-            recs[bucket] = score_rows(rows, root, extractor, bank, cfg, poc)
+        for bucket in ("val", "test", "gray"):
+            recs[bucket] = score_rows(buckets[bucket], root, extractor, bank, cfg, poc)
     else:
         S = cfg["input_size"]
-        for df_ in (train_rows, val_rows, test_rows, gray_rows):
-            if cfg["crop"]:
-                rect = crop_rects.get(condition)
-                unmeasured = df_.crop_w.isna()
-                if rect is not None and rect["mode"] == "fixed":
-                    df_.loc[unmeasured, ["crop_x", "crop_y", "crop_w"]] = [rect["x"], rect["y"], rect["w"]]
-                assert not df_.crop_w.isna().any(), "missing crop rects — rerun framing.ensure"
-            else:
+        if not cfg["crop"]:
+            for df_ in buckets.values():
                 df_.loc[:, ["crop_x", "crop_y", "crop_w"]] = np.nan
 
         if bp.exists() and not force_refit:
@@ -347,8 +340,8 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
                                     pool_max=pool_max)
             save_bank(bank, bp)
 
-        for bucket, rows in [("val", val_rows), ("test", test_rows), ("gray", gray_rows)]:
-            recs[bucket] = score_rows(rows, root, extractor, bank, cfg, poc)
+        for bucket in ("val", "test", "gray"):
+            recs[bucket] = score_rows(buckets[bucket], root, extractor, bank, cfg, poc)
 
     out_rows = []
     for bucket, bucket_recs in recs.items():

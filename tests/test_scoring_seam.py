@@ -17,10 +17,15 @@ import pandas as pd
 import torch
 from scipy import ndimage
 
-from patchcore import DEVICE, MEAN, STD, MemoryBank
+from patchcore import MEAN, STD, MemoryBank
+import scoring
 from scoring import score_rows
 from seam_testkit import BlockMeanExtractor, write_lr_png
 
+CPU = torch.device("cpu")
+# This suite's contract is CPU-only; the seam defaults to patchcore.DEVICE,
+# which is cuda on GPU boxes — pin it so the CPU bank and the features agree.
+scoring.DEVICE = CPU
 TOL = 1e-4
 
 
@@ -50,8 +55,8 @@ D_MIXED = abs(norm_gray(127.5) - norm_gray(128.0))
 
 
 def one_patch_bank():
-    bank = MemoryBank(device=DEVICE)
-    bank.bank = torch.tensor([[norm_gray(128.0)]], dtype=torch.float32, device=DEVICE)
+    bank = MemoryBank(device=CPU)
+    bank.bank = torch.tensor([[norm_gray(128.0)]], dtype=torch.float32, device=CPU)
     bank.meta = {"fake": True}
     return bank
 

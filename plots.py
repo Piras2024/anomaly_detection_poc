@@ -15,6 +15,7 @@ import pandas as pd
 from matplotlib.patches import Patch, Rectangle
 from PIL import Image
 
+from evaluation import threshold, val_good_scores
 from framing import FRAME_H, FRAME_W, hole_centroids, load_aligned
 
 
@@ -200,12 +201,12 @@ def score_distributions(labeled_results, fpr_target=0.02, bins=40):
     fig, axes = plt.subplots(rows_n, cols, figsize=(5.0 * cols, 3.4 * rows_n), squeeze=False)
     flat = np.array(axes).ravel()
     for ax, (label, res) in zip(flat, labeled_results):
-        val = res[(res.bucket == "val") & (res.subset == "good")].score.values
+        val = val_good_scores(res).values
         scrap = res[res.subset == "scrap"].score.values
         if len(val) == 0 or len(scrap) == 0:
             ax.set_visible(False)
             continue
-        thr = float(np.quantile(val, 1 - fpr_target))
+        thr = threshold(val, fpr_target)
         edges = np.linspace(min(val.min(), scrap.min()), max(val.max(), scrap.max()), bins + 1)
         ax.stairs(*np.histogram(val, bins=edges, density=True), fill=True,
                   alpha=0.55, color="tab:green", label=f"val good (n={len(val)})")
