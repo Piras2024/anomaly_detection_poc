@@ -23,11 +23,33 @@ The seam ends at the grayscale array plus optional square bilinear resize:
 normalization and tensor construction stay with the consumers.
 
 Import-safe: no module-level side effects, no notebook state.
+
+Fit-time augmentation composes here too, as one pure view function beside
+load_frame: augment_view(arr, policy, seed) maps a prepared grayscale array
+to one augmented view (policy "geo": full-circle rotation with the image's
+own background-median fill plus a uniform three-way flip; "geo_photo": the
+same geometric draws plus bounded photometric jitter at the study's fixed
+ranges), and view_seed(aug_seed, image_index, epoch) derives the
+per-(image, epoch) seed the fit wiring calls it with. The view never sees
+loaders, extractors, tiles or the dataset tree.
 """
+import hashlib
+
 import numpy as np
 from PIL import Image
 
 from framing import FRAME_H, FRAME_W, crop_of, load_aligned
+
+
+def view_seed(aug_seed, image_index, epoch):
+    """Derived seed for one augmented view — deterministic in
+    (aug_seed, image_index, epoch): same inputs give the same seed, different
+    (image, epoch) draws differ, so two fits from the same recipe and manifest
+    produce bit-identical banks while every (image, epoch) pair draws its own
+    view. The recipe carries aug_seed alone; the fit wiring derives the rest.
+    """
+    payload = f"{int(aug_seed)}:{int(image_index)}:{int(epoch)}".encode()
+    return int.from_bytes(hashlib.sha256(payload).digest()[:8], "big")
 
 
 def load_frame(path, row, *, rotation=False, crop=True, resize=None):
