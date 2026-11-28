@@ -189,6 +189,12 @@ def test_condition_verdict_names_missing_run_metrics():
         raise AssertionError("missing arm metrics must raise loudly")
 
 
+def test_policy_knobs_is_the_one_named_triple():
+    # the (augmentation, aug_seed, gray_split) triple has a single name: the
+    # verdict's per-arm study dict and the night summary key list quote it
+    assert night_run.POLICY_KNOBS == ("augmentation", "aug_seed", "gray_split")
+
+
 def test_flip_config_is_one_step_from_the_verdict():
     v = night_run.condition_verdict("forate", pair_metrics())
     flipped = night_run.flip_config(v)
@@ -264,3 +270,27 @@ def test_condition_verdict_from_runs_judges_the_runs_on_disk():
         v = night_run.condition_verdict_from_runs("forate", d)
         assert v == night_run.condition_verdict("forate", m)
         assert v["winner"] == "H geo"
+
+
+def test_condition_verdict_from_runs_names_the_stale_run_its_keys_and_the_remedy():
+    # a reused twin whose metrics.json predates the tail schema can't be
+    # judged: the surfacing must say WHICH run lacks WHICH keys and the
+    # remedy (re-run that control once in the matrix) — loud in the night
+    # log, not a crash of the whole night (main() logs it and moves on)
+    with tempfile.TemporaryDirectory() as d:
+        write_run(d, "20260101_000001", "forate", "c6",
+                  {"auroc": 0.9, "fpr": 0.01})  # stale twin: no tail keys
+        m = pair_metrics()
+        for config, metrics_dict in m.items():
+            if config != "c6":
+                write_run(d, "20260101_000001", "forate", config, metrics_dict)
+        try:
+            night_run.condition_verdict_from_runs("forate", d)
+        except ValueError as err:
+            msg = str(err)
+            assert "c6" in msg                       # which control
+            for key in ("train_good_p99", "train_good_max", "val_good_p99", "val_good_max"):
+                assert key in msg                    # which keys
+            assert "re-run" in msg                   # the remedy
+        else:
+            raise AssertionError("a stale control's missing tail keys must be surfaced loudly")

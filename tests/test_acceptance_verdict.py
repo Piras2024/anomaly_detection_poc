@@ -16,6 +16,7 @@ try:
 except ModuleNotFoundError:
     from mini_pytest import raises
 
+import evaluation
 from evaluation import acceptance_verdict, condition_winner
 
 
@@ -111,3 +112,15 @@ def test_condition_winner_picks_the_first_passing_arm_in_order():
 def test_condition_winner_is_none_when_no_arm_passes():
     assert condition_winner({"H geo": {"accepted": False}}) is None
     assert condition_winner({}) is None
+
+
+def test_tail_key_strings_have_one_definition():
+    # the tail-key strings live in one place (evaluation): the runner's
+    # metrics.json keys and the night report's columns derive from these, and
+    # ACCEPTANCE_TAILS stays the verdict's explicit p99/max subset
+    assert evaluation.TAIL_STATS == ("p95", "p99", "max")
+    assert evaluation.TRAIN_GOOD_TAILS == ("train_good_p95", "train_good_p99",
+                                           "train_good_max")
+    assert evaluation.VAL_GOOD_TAILS == ("val_good_p95", "val_good_p99", "val_good_max")
+    assert evaluation.ACCEPTANCE_TAILS == ("train_good_p99", "train_good_max",
+                                           "val_good_p99", "val_good_max")

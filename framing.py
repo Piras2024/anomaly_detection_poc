@@ -248,6 +248,23 @@ def crop_of(row):
     return int(row.crop_x), int(row.crop_y), int(w)
 
 
+def background_median_fill(arr, center, diameter, downscale=16):
+    """Fill value for warped-out regions of a grayscale array — the convention
+    both warps share (this module's canonical-rotation warp and the fit-time
+    views'): subsample the array, keep the pixels outside the inscribed circle
+    (center, diameter in array coordinates), return their median as int
+    (fallback 0 on an empty outside). The image's own background, never black
+    — artificial dark arcs at the rim would fabricate exactly the rim
+    anomalies hunted here. One helper for both call sites: the behavior of
+    neither may drift from the other."""
+    cx, cy = center
+    sub = arr[::downscale, ::downscale]
+    yy, xx = np.mgrid[0:sub.shape[0], 0:sub.shape[1]]
+    rr = np.hypot(xx * downscale - cx, yy * downscale - cy)
+    bg = sub[rr > diameter / 2]
+    return int(np.median(bg)) if bg.size else 0
+
+
 def load_aligned(path, row):
     """Grayscale full frame rotated to the canonical bolt-hole orientation
     about the measured piece center (prep-time warp: excluded from the
@@ -264,11 +281,7 @@ def load_aligned(path, row):
     d = float(row.bbox_d)
     cx = float(row.bbox_x) + d / 2
     cy = float(row.bbox_y) + d / 2
-    sub = np.asarray(img)[::16, ::16]
-    yy, xx = np.mgrid[0:sub.shape[0], 0:sub.shape[1]]
-    rr = np.hypot(xx * 16 - cx, yy * 16 - cy)
-    bg = sub[rr > d / 2]
-    fill = int(np.median(bg)) if bg.size else 0
+    fill = background_median_fill(np.asarray(img), center=(cx, cy), diameter=d)
     return img.rotate(float(ang), resample=Image.BICUBIC, center=(cx, cy), fillcolor=fill)
 
 

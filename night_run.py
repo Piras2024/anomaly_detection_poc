@@ -82,6 +82,10 @@ PLAN = [
 # condizione). Un aug_seed di studio fisso alimenta tutti i bracci augmentati.
 AUG_SEED = 42
 
+# le tre policy knob della matrice e del flip: un solo nome, così il study
+# dict del verdetto e la lista chiavi del riepilogo citano la stessa tripla
+POLICY_KNOBS = ("augmentation", "aug_seed", "gray_split")
+
 TWIN = {"forate": g("c6", 768, L12), "non_forate": g("c4g1024", 1024)}
 
 # suffisso label, augmentation, gray_split, suffisso config, suffisso controllo:
@@ -165,8 +169,7 @@ def condition_verdict(condition, metrics_by_config):
     verdicts = {}
     for label, poc, design in factorial_plan(condition):
         arm_cfg = design[0]["name"]
-        verdicts[label] = {"study": {k: getattr(poc, k)
-                                     for k in ("augmentation", "aug_seed", "gray_split")},
+        verdicts[label] = {"study": {k: getattr(poc, k) for k in POLICY_KNOBS},
                            **evaluation.acceptance_verdict(metrics_by_config[arm_cfg],
                                                            metrics_by_config[controls[arm_cfg]])}
     return {"condition": condition, "verdicts": verdicts,
@@ -177,10 +180,24 @@ def condition_verdict_from_runs(condition, runs_dir=None):
     """condition_verdict alimentato dalle run su disco: l'ultimo metrics.json
     di ogni braccio e controllo fattoriale sotto runs_dir (RUNS_DIR di notte
     di default). Le metriche del gemello vengono dalla sua run notturna
-    riusata — la matrice non la ri-gira mai."""
+    riusata — la matrice non la ri-gira mai. Un metrics.json che predata lo
+    schema delle code (il gemello riusato di una notte precedente) non è
+    giudicabile: l'errore nomina quale run manca di quali chiavi e il rimedio
+    (ri-girare quel controllo una volta nella matrice), così che la notte lo
+    riporti a voce alta e passi oltre invece di predicare su numeri assenti."""
     controls = factorial_controls(condition)
     configs = set(controls) | set(controls.values())
     metrics_by_config = {c: run_metrics(condition, c, runs_dir) for c in sorted(configs)}
+    stale = {c: [k for k in evaluation.ACCEPTANCE_TAILS if k not in m]
+             for c, m in metrics_by_config.items()}
+    stale = {c: keys for c, keys in stale.items() if keys}
+    if stale:
+        detail = "; ".join(f"{c} lacks {', '.join(keys)}"
+                           for c, keys in sorted(stale.items()))
+        raise ValueError(f"{condition}: metrics.json predates the tail schema — {detail}. "
+                         "Remedy: re-run that control once in the matrix "
+                         f"({tag(condition, FACTORIAL_BLOCK)} re-runs the arms; the twin "
+                         "control needs one fresh run of its own)")
     return condition_verdict(condition, metrics_by_config)
 
 
@@ -206,6 +223,70 @@ def format_flip(condition, verdict):
         return f"{condition}: no passing arm — study defaults unchanged"
     study = verdict["verdicts"][winner]["study"]
     return (f"{condition}: {winner} accepted — default recipe flipped to "
+            f"augmentation={study['augmentation']!r}, aug_seed={study['aug_seed']}, "
+            f"gray_split={study['gray_split']!r}")
+
+# story 29 — il flip di default atterra senza migrazione separata: le tre
+# policy knob del braccio vincente diventano l'override di studio della
+# condizione, persistiti in JSON accanto agli output notturni (l'ultima run
+# vincente sostituisce quella salvata) e applicati dall'assembly della notte
+# sopra i default del codice per le run di studio della condizione. I bracci
+# fattoriali (blocco H) mantengono le proprie policy: sono l'esperimento
+# giudicato, non la configurazione governata dal flip.
+FLIP_PATH = OUT / "study_flips.json"
+
+
+def load_flips(path=None):
+    """Gli override di studio persistiti per condizione ({condizione: {arm,
+    night, study}}), l'ultima run vincente per costruzione; {} se nessun flip
+    è mai atterrato. Sola lettura."""
+    path = Path(FLIP_PATH if path is None else path)
+    if not path.exists():
+        return {}
+    with open(path) as f:
+        return json.load(f)
+
+
+def persist_flip(condition, verdict, path=None):
+    """Un passo oltre format_flip (spec story 29): le policy knob del braccio
+    vincente diventano l'override di studio della condizione, persistiti nel
+    file dei flip. Nessun braccio passato non cambia nulla — né scrive, né
+    revierte un flip precedente; una run vincente più recente sostituisce
+    quella salvata. Torna il path scritto, o None quando non c'è nulla da
+    persistere."""
+    winner = verdict["winner"]
+    if winner is None:
+        return None
+    path = Path(FLIP_PATH if path is None else path)
+    flips = load_flips(path)
+    flips[condition] = {"arm": winner, "night": NIGHT,
+                        "study": dict(verdict["verdicts"][winner]["study"])}
+    with open(path, "w") as f:
+        json.dump(flips, f, indent=2, sort_keys=True)
+    return path
+
+
+def apply_flip(poc, condition, flips=None):
+    """La PocConfig di notte di una entry con il flip persistito della
+    condizione applicato sopra i default del codice: le tre policy knob del
+    braccio vincente sostituiscono quelle della entry, tutto il resto resta.
+    Nessun flip salvato per la condizione -> la poc passa indenne. Un override
+    che porti una chiave ritirata (FPS) fallisce a voce alta attraverso
+    runner.check_study_keys, prima di qualsiasi run dir."""
+    flip = (load_flips() if flips is None else flips).get(condition)
+    if not flip:
+        return poc
+    study = flip["study"]
+    runner.check_study_keys(study)
+    return dataclasses.replace(poc, **study)
+
+
+def format_applied_flip(condition, flip):
+    """Riga di log che riporta il flip appena applicato dall'assembly: quale
+    braccio ha atterrato, da quale notte, e le tre policy knob ora governate
+    dalle run di studio della condizione."""
+    study = flip["study"]
+    return (f"{condition}: persisted flip applied ({flip['arm']}, night {flip['night']}) — "
             f"augmentation={study['augmentation']!r}, aug_seed={study['aug_seed']}, "
             f"gray_split={study['gray_split']!r}")
 
@@ -290,7 +371,14 @@ def main():
     log(f"night {NIGHT} | conditions {sel} | deadline {DEADLINE:%Y-%m-%d %H:%M}")
     for cond, block in conditions:
         log(f"{time.strftime('%H:%M:%S')} | ===== {tag(cond, block)} =====")
+        flips = load_flips()
+        if cond in flips and block != FACTORIAL_BLOCK:
+            log(f"{time.strftime('%H:%M:%S')} | " + format_applied_flip(cond, flips[cond]))
         for label, poc, design in select_plan(PLAN, block, cond):
+            # il flip governa le run di studio (blocchi statici); i bracci
+            # fattoriali (blocco H) mantengono le proprie policy
+            study_poc = (poc if block_of(label) == FACTORIAL_BLOCK
+                         else apply_flip(poc, cond, flips))
             for entry in design:
                 head = f"{time.strftime('%H:%M:%S')} | {cond} | {label} | {entry['name']}"
                 if datetime.now() >= DEADLINE:
@@ -302,7 +390,7 @@ def main():
                 t0, status = time.time(), "ok"
                 try:
                     runner.run_design([entry], cond, manifest, crop_rects,
-                                      root=ROOT, banks_dir=BANKS_DIR, poc=poc, force_refit=False)
+                                      root=ROOT, banks_dir=BANKS_DIR, poc=study_poc, force_refit=False)
                 except Exception:
                     status = "FAILED\n" + traceback.format_exc()
                 # fuori dall'except: il traceback (e i tensori nei suoi frame) è già rilasciato
@@ -318,19 +406,26 @@ def main():
         if block in (None, FACTORIAL_BLOCK):
             try:
                 verdict = condition_verdict_from_runs(cond)
-            except Exception:
-                log(f"{cond}: factorial verdict unavailable\n" + traceback.format_exc())
+            except Exception as err:
+                # la notte continua, ma la causa va a voce alta: quale run o
+                # controllo manca di quali chiavi, il rimedio, o la run dir
+                # assente — non un "unavailable" nudo da scavi nel traceback
+                log(f"{cond}: factorial verdict unavailable — {err}\n"
+                    + traceback.format_exc())
                 continue
             log(f"{time.strftime('%H:%M:%S')} | " + format_flip(cond, verdict))
+            flip_path = persist_flip(cond, verdict)
+            if flip_path is not None:
+                log(f"{cond}: flip persisted -> {flip_path.name}")
 
     # riepilogo a fine notte
     df = evaluation.summary_table(RUNS_DIR)
     if len(df):
         df = df[df.run >= NIGHT].reset_index(drop=True)
         extra = [{k: json.load(open(RUNS_DIR / r / "config.json"))["poc"][k]
-                  for k in ("coreset_size", "coreset_epochs", "augmentation", "aug_seed",
-                            "gray_split", "score_sigma", "score_pool", "score_topk",
-                            "score_toppct")} for r in df.run]
+                  for k in ("coreset_size", "coreset_epochs", *POLICY_KNOBS,
+                            "score_sigma", "score_pool", "score_topk", "score_toppct")}
+                 for r in df.run]
         df = pd.concat([df, pd.DataFrame(extra)], axis=1)
     df.to_csv(OUT / f"night_{NIGHT}_summary.csv", index=False)
     log(f"{time.strftime('%H:%M:%S')} | fine | summary -> night_{NIGHT}_summary.csv")

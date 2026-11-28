@@ -345,12 +345,21 @@ RECIPE_KEYS = frozenset({
     "augmentation", "aug_seed", "gray_split",
 })
 
+# The retired FPS-coreset keys (spec "FPS mode deleted outright"): a recipe or
+# study configuration still asking for one fails loudly naming it — FPS mode
+# was removed (sequential is the only fit path) and no silent fallback exists
+# to masquerade as a result.
+RETIRED_FPS_KEYS = frozenset({
+    "coreset_mode", "coreset_ratio", "pool_seed", "pool_max_gpu", "pool_max_cpu",
+    "vram_fraction",
+})
+
 
 def bank_recipe(backbone, layers, tiling, rotation, input_size=None, tile_size=None,
                 tile_stride=None, crop_mode=None, crop_margin_px=None, crop_side=None,
                 tile_pad_px=None, pipeline_version=None, coreset_size=CORESET_SIZE,
                 coreset_epochs=CORESET_EPOCHS, augmentation="none", aug_seed=0,
-                gray_split="none"):
+                gray_split="none", **extra):
     """Build the bank recipe: the complete identity of a memory bank.
 
     One flat dict holding the prep-time rule the training data was prepared
@@ -369,7 +378,15 @@ def bank_recipe(backbone, layers, tiling, rotation, input_size=None, tile_size=N
     the entry uses content-mode or no crop; tiled entries carry
     rotation=False (no rotation-registered scoring); aug_seed is null while
     augmentation is "none" (no views are drawn) and the integer seed
-    otherwise — the policy name and the gray split are never null."""
+    otherwise — the policy name and the gray split are never null. A call
+    still naming a retired FPS key raises, naming it: FPS mode was removed
+    (use sequential)."""
+    retired = sorted(RETIRED_FPS_KEYS & set(extra))
+    if retired:
+        raise ValueError(f"retired FPS recipe key(s) {', '.join(retired)}: FPS mode "
+                         "was removed (use sequential)")
+    if extra:
+        raise TypeError(f"unexpected recipe key(s) {', '.join(sorted(extra))}")
     return {
         "backbone": backbone,
         "layers": list(layers),

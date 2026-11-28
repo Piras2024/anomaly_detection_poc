@@ -172,6 +172,12 @@ def go_no_go(metrics, auroc_min=0.95, recall_min=0.90, fpr_max=0.02):
 
 # The good-score tail keys the acceptance verdict compares arm vs control on
 # (the runner writes them into every metrics.json — spec "Tail metrics").
+# One definition for every tail-key string: tail_metrics computes the
+# TAIL_STATS, the runner keys train-good/validation-good tails by the two
+# prefixed tuples, and the night report's columns quote the same constants.
+TAIL_STATS = ("p95", "p99", "max")
+TRAIN_GOOD_TAILS = tuple(f"train_good_{stat}" for stat in TAIL_STATS)
+VAL_GOOD_TAILS = tuple(f"val_good_{stat}" for stat in TAIL_STATS)
 ACCEPTANCE_TAILS = ("train_good_p99", "train_good_max", "val_good_p99", "val_good_max")
 
 

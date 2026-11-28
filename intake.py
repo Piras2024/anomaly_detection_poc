@@ -141,17 +141,22 @@ def _gray_verdict(rel_path):
     """One gray row's verdict class re-parsed from its filename stem, the way
     parse_rows reads the write-side grammar: 'defect' (a real-defect token —
     the ammaccatura find), 'acceptable' (buono/buona/accettabile), 'doubtful'
-    (dubbio/dubbia/sporco) or 'untagged' (no verdict token)."""
+    (dubbio/dubbia/sporco) or 'untagged' (no verdict token). The tokens go
+    through the read-side canon_tag instead of a parallel startswith
+    encoding; acceptable is decided before doubtful because canon_tag
+    collapses buono/buona into 'dubbio' — the collapse the gray split exists
+    to undo — so the raw 'buon' prefix is the one verdict knowledge canon_tag
+    throws away and must keep here, documented."""
     stem = Path(rel_path).stem
     m = FNAME_RE.match(stem)
     raw = re.split(r"[_\s]+", m.group("rest") if m else stem)
     tokens = [t.strip().lower() for t in raw if t.strip()]
     if any(canon_tag(t) in REAL_DEFECTS for t in tokens):
         return "defect"
-    if any(t.startswith("dubb") or t == "sporco" for t in tokens):
-        return "doubtful"
-    if any(t.startswith("buon") or t == "accettabile" for t in tokens):
+    if any(t.startswith("buon") or canon_tag(t) == "accettabile" for t in tokens):
         return "acceptable"
+    if any(canon_tag(t) in ("dubbio", "sporco") for t in tokens):
+        return "doubtful"
     return "untagged"
 
 
