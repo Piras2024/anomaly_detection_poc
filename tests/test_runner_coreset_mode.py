@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Study-configuration + runner wiring tests for the coreset knobs: CPU only,
+"""Study-configuration + runner wiring tests for the fit knobs: CPU only,
 runner-artifact style (fake block-mean extractor, tiny gray PNGs in temp
 dirs, no dataset tree, no GPU). The coreset size and epoch cap are study
-constants (PocConfig) that reach the bank recipe, so a changed constant
-resolves to a new bank cache path; a global experiment runs end to end
-through runner.run() with the sequential counters in the bank meta; a tiled
-experiment fails loudly before any fitting work (the tiled builder was
-retired with the FPS coreset). Observed only through run artifacts and
-raised errors."""
+constants (PocConfig) that reach the bank recipe, as are the augmentation
+policy + seed and the gray split, so a changed constant resolves to a new
+bank cache path; a global experiment runs end to end through runner.run()
+with the sequential counters in the bank meta; a tiled experiment fails
+loudly before any fitting work (the tiled builder was retired with the FPS
+coreset), and unknown augmentation/gray_split policies fail the same way.
+Observed only through run artifacts and raised errors."""
 import json
 import tempfile
 from pathlib import Path
@@ -43,6 +44,13 @@ def test_study_defaults_keep_the_canonical_sequential_knobs():
     defaults = runner.PocConfig()
     assert defaults.coreset_size == 4096
     assert defaults.coreset_epochs == 5
+
+
+def test_study_defaults_pin_the_augmentation_and_split_knobs():
+    defaults = runner.PocConfig()
+    assert defaults.augmentation == "none"
+    assert defaults.aug_seed == 0
+    assert defaults.gray_split == "none"
 
 
 def test_default_run_fits_a_sequential_bank():
@@ -106,6 +114,57 @@ def test_tiled_run_fails_loudly_before_any_fitting():
             run_once(d, "tiled", TILED_CFG)
         assert not (Path(d) / "run").exists()
         assert not (Path(d) / "banks").exists()
+
+
+def test_run_recipe_carries_the_study_augmentation_and_split_keys():
+    study = poc(augmentation="geo", aug_seed=7, gray_split="tag")
+    with tempfile.TemporaryDirectory() as d:
+        _, _, _, run_dir = run_once(d, "global", GLOBAL_CFG, poc=study)
+        cfg_json = saved_config(run_dir)
+        recipe = cfg_json["recipe"]
+        assert recipe["augmentation"] == "geo"
+        assert recipe["aug_seed"] == 7
+        assert recipe["gray_split"] == "tag"
+        assert cfg_json["poc"]["augmentation"] == "geo"
+        assert cfg_json["poc"]["gray_split"] == "tag"
+    # defaults: no views are drawn, so the recipe stores aug_seed as explicit null
+    with tempfile.TemporaryDirectory() as d:
+        _, _, _, run_dir = run_once(d, "global", GLOBAL_CFG)
+        recipe = saved_config(run_dir)["recipe"]
+        assert recipe["augmentation"] == "none"
+        assert recipe["aug_seed"] is None
+        assert recipe["gray_split"] == "none"
+
+
+def test_unknown_augmentation_or_gray_split_fail_before_any_run_dir():
+    design = [{"name": "g", **GLOBAL_CFG}]
+    with tempfile.TemporaryDirectory() as d:
+        runs_dir = Path(d) / "runs"
+        with raises(ValueError, match="unknown augmentation"):
+            runner.run_design(design, "forate", None, {}, root=d,
+                              banks_dir=Path(d) / "banks", runs_dir=runs_dir,
+                              poc=poc(augmentation="sepia"))
+        assert not runs_dir.exists()
+    with tempfile.TemporaryDirectory() as d:
+        runs_dir = Path(d) / "runs"
+        with raises(ValueError, match="unknown gray_split"):
+            runner.run_design(design, "forate", None, {}, root=d,
+                              banks_dir=Path(d) / "banks", runs_dir=runs_dir,
+                              poc=poc(gray_split="random"))
+        assert not runs_dir.exists()
+
+
+def test_unknown_study_values_fail_before_run_dir_in_run():
+    with tempfile.TemporaryDirectory() as d:
+        with raises(ValueError, match="unknown augmentation"):
+            run_once(d, "global", GLOBAL_CFG, poc=poc(augmentation="sepia"))
+        assert not (Path(d) / "banks").exists()
+        assert not (Path(d) / "run").exists()
+    with tempfile.TemporaryDirectory() as d:
+        with raises(ValueError, match="unknown gray_split"):
+            run_once(d, "global", GLOBAL_CFG, poc=poc(gray_split="random"))
+        assert not (Path(d) / "banks").exists()
+        assert not (Path(d) / "run").exists()
 
 
 def test_tiled_design_fails_before_any_run_dir_exists():

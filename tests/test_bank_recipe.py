@@ -55,19 +55,39 @@ def test_recipe_builder_explicit_values_round_trip():
     r = bank_recipe(backbone="resnet50", layers=("layer2",), tiling=True, rotation=False,
                     tile_size=256, tile_stride=128, tile_pad_px=100, crop_mode="fixed",
                     crop_margin_px=220, crop_side=900, pipeline_version=7, coreset_size=8192,
-                    coreset_epochs=2)
+                    coreset_epochs=2, augmentation="geo", aug_seed=7, gray_split="tag")
     assert r == {"backbone": "resnet50", "layers": ["layer2"], "tiling": True,
                  "rotation": False, "input_size": None, "tile_size": 256, "tile_stride": 128,
                  "crop_mode": "fixed", "crop_margin_px": 220, "crop_side": 900,
                  "tile_pad_px": 100, "pipeline_version": 7, "coreset_size": 8192,
-                 "coreset_epochs": 2}
+                 "coreset_epochs": 2, "augmentation": "geo", "aug_seed": 7,
+                 "gray_split": "tag"}
 
 
 def test_recipe_builder_exports_key_set():
     assert isinstance(RECIPE_KEYS, frozenset)
-    assert len(RECIPE_KEYS) == 14
+    assert len(RECIPE_KEYS) == 17
     r = bank_recipe(backbone="b", layers=[], tiling=False, rotation=False)
     assert set(r) == RECIPE_KEYS
+
+
+def test_recipe_builder_stores_aug_seed_as_explicit_null_when_no_views_are_drawn():
+    # aug_seed only carries a value when views are drawn: with augmentation
+    # "none" it is an explicit null (the FPS-null precedent); the policy
+    # name and the gray split are never null.
+    r = bank_recipe(backbone="b", layers=[], tiling=False, rotation=False)
+    assert r["augmentation"] == "none"
+    assert r["aug_seed"] is None
+    assert r["gray_split"] == "none"
+    geo = bank_recipe(backbone="b", layers=[], tiling=False, rotation=False,
+                      augmentation="geo", aug_seed=7)
+    assert geo["augmentation"] == "geo"
+    assert geo["aug_seed"] == 7
+    assert geo["gray_split"] == "none"
+    photo = bank_recipe(backbone="b", layers=[], tiling=False, rotation=False,
+                        augmentation="geo_photo", aug_seed=7)
+    assert photo["augmentation"] == "geo_photo"
+    assert photo["aug_seed"] == 7
 
 
 def test_recipe_builder_defaults_pipeline_version_from_framing():
@@ -80,7 +100,8 @@ def test_load_bank_rejects_incomplete_saved_meta():
     bank = MemoryBank(device=CPU).fit(FakeExtractor(), feature_loader(), recipe=global_recipe())
     bank.meta = {k: v for k, v in bank.meta.items()
                  if k not in {"rotation", "crop_mode", "crop_side", "tile_pad_px",
-                              "pipeline_version", "coreset_size", "coreset_epochs"}}
+                              "pipeline_version", "coreset_size", "coreset_epochs",
+                              "augmentation", "aug_seed", "gray_split"}}
     with tempfile.TemporaryDirectory() as d:
         p = Path(d) / "partial_bank.pt"
         save_bank(bank, p)
@@ -88,7 +109,7 @@ def test_load_bank_rejects_incomplete_saved_meta():
             load_bank(p, device=CPU, expected_recipe=global_recipe())
         msg = str(e.value)
     for key in ("crop_mode", "crop_side", "tile_pad_px", "pipeline_version", "coreset_size",
-                "coreset_epochs"):
+                "coreset_epochs", "augmentation", "aug_seed", "gray_split"):
         assert key in msg
 
 
@@ -104,6 +125,26 @@ def test_load_bank_lists_every_mismatched_field():
             load_bank(p, device=CPU, expected_recipe=other)
         msg = str(e.value)
     for key in ("input_size", "rotation", "layers", "coreset_size", "coreset_epochs"):
+        assert key in msg
+    assert "got" in msg and "expected" in msg
+    assert "refit" in msg
+
+
+def test_load_bank_mismatch_names_the_new_fields_and_instructs_refit():
+    # a bank fitted with one augmentation/split policy can never be loaded
+    # where another was expected: the mismatch error names all three new
+    # fields (aug_seed drifts with the policy — null vs integer) and ends
+    # with the refit instruction.
+    recipe = global_recipe()
+    bank = MemoryBank(device=CPU).fit(FakeExtractor(), feature_loader(), recipe=recipe)
+    other = global_recipe(augmentation="geo", aug_seed=7, gray_split="tag")
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "bank.pt"
+        save_bank(bank, p)
+        with raises(ValueError, match="augmentation") as e:
+            load_bank(p, device=CPU, expected_recipe=other)
+        msg = str(e.value)
+    for key in ("augmentation", "aug_seed", "gray_split"):
         assert key in msg
     assert "got" in msg and "expected" in msg
     assert "refit" in msg

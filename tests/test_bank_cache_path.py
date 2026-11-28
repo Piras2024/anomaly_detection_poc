@@ -26,6 +26,11 @@ CHANGED = {
     "pipeline_version": {"pipeline_version": 99},
     "coreset_size": {"coreset_size": 2048},
     "coreset_epochs": {"coreset_epochs": 3},
+    # aug_seed is stored as null while augmentation is "none", so its override
+    # must flip the policy for the stored field to change
+    "augmentation": {"augmentation": "geo"},
+    "aug_seed": {"augmentation": "geo", "aug_seed": 7},
+    "gray_split": {"gray_split": "tag"},
 }
 
 
@@ -56,6 +61,18 @@ def test_cache_path_new_on_any_recipe_field_change():
     for key, over in sorted(CHANGED.items()):
         other = runner.bank_path(BANKS, "forate", "base", TRAIN, recipe(**over))
         assert other != base, f"cache key unchanged after changing recipe field {key}"
+
+
+def test_cache_path_new_when_a_new_key_changes():
+    # the schema growth invalidates every cached bank exactly once (the whole
+    # recipe is hashed); within an augmented policy the seed is load-bearing
+    base = runner.bank_path(BANKS, "forate", "base", TRAIN, recipe())
+    assert runner.bank_path(BANKS, "forate", "base", TRAIN, recipe(gray_split="tag")) != base
+    geo = runner.bank_path(BANKS, "forate", "base", TRAIN,
+                           recipe(augmentation="geo", aug_seed=7))
+    assert geo != base
+    assert runner.bank_path(BANKS, "forate", "base", TRAIN,
+                            recipe(augmentation="geo", aug_seed=8)) != geo
 
 
 def test_cache_path_new_on_train_list_change():
