@@ -2,9 +2,7 @@
 """Cache-path identity tests through the runner.bank_path seam only: the bank
 cache key is hashed from condition, config name, the sorted training file list
 and the bank recipe — deterministic for identical inputs, new on any single
-change (every recipe field, train list, condition, name). Overrides are full
-kwargs dicts because the recipe builder normalizes inapplicable keys to null:
-a size/epoch change is only observable with the mode flipped to sequential."""
+change (every recipe field, train list, condition, name)."""
 from pathlib import Path
 
 import runner
@@ -26,22 +24,20 @@ CHANGED = {
     "crop_side": {"crop_side": 900},
     "tile_pad_px": {"tile_pad_px": 50},
     "pipeline_version": {"pipeline_version": 99},
-    "coreset_mode": {"coreset_mode": "sequential"},
-    "coreset_size": {"coreset_mode": "sequential", "coreset_size": 2048},
-    "coreset_epochs": {"coreset_mode": "sequential", "coreset_epochs": 3},
-    "coreset_ratio": {"coreset_ratio": 0.25},
-    "pool_seed": {"pool_seed": 7},
-    "pool_max_gpu": {"pool_max_gpu": 123},
-    "pool_max_cpu": {"pool_max_cpu": 456},
-    "vram_fraction": {"vram_fraction": 0.6},
+    "coreset_size": {"coreset_size": 2048},
+    "coreset_epochs": {"coreset_epochs": 3},
+    # aug_seed is stored as null while augmentation is "none", so its override
+    # must flip the policy for the stored field to change
+    "augmentation": {"augmentation": "geo"},
+    "aug_seed": {"augmentation": "geo", "aug_seed": 7},
+    "gray_split": {"gray_split": "tag"},
 }
 
 
 def recipe(**over):
     kwargs = dict(backbone="wide_resnet50_2", layers=["layer2", "layer3"], tiling=False,
                   rotation=False, input_size=64, crop_mode="fixed", crop_margin_px=220,
-                  crop_side=512, coreset_ratio=0.1, pool_seed=0, pool_max_gpu=500_000,
-                  pool_max_cpu=100_000)
+                  crop_side=512)
     kwargs.update(over)
     return bank_recipe(**kwargs)
 
@@ -65,6 +61,18 @@ def test_cache_path_new_on_any_recipe_field_change():
     for key, over in sorted(CHANGED.items()):
         other = runner.bank_path(BANKS, "forate", "base", TRAIN, recipe(**over))
         assert other != base, f"cache key unchanged after changing recipe field {key}"
+
+
+def test_cache_path_new_when_a_new_key_changes():
+    # the schema growth invalidates every cached bank exactly once (the whole
+    # recipe is hashed); within an augmented policy the seed is load-bearing
+    base = runner.bank_path(BANKS, "forate", "base", TRAIN, recipe())
+    assert runner.bank_path(BANKS, "forate", "base", TRAIN, recipe(gray_split="tag")) != base
+    geo = runner.bank_path(BANKS, "forate", "base", TRAIN,
+                           recipe(augmentation="geo", aug_seed=7))
+    assert geo != base
+    assert runner.bank_path(BANKS, "forate", "base", TRAIN,
+                            recipe(augmentation="geo", aug_seed=8)) != geo
 
 
 def test_cache_path_new_on_train_list_change():

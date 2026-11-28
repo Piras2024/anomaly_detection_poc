@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 from PIL import Image
 
-from framing import FRAME_H, FRAME_W
+from framing import FRAME_H, FRAME_W, background_median_fill
 from preprocessing import load_frame
 
 FRAMING_COLS = ("rot_deg", "bbox_x", "bbox_y", "bbox_d", "crop_x", "crop_y", "crop_w")
@@ -137,6 +137,24 @@ def test_warped_out_fill_comes_from_the_image_own_background():
                    (slice(-8, None), slice(0, 8)), (slice(-8, None), slice(-8, None))]
         for sy, sx in corners:  # warped-out regions: 200 (the image's own bg), never 0
             assert np.all(out[sy, sx] == 200)
+
+
+def test_background_median_fill_is_one_shared_parameterized_helper():
+    # the framing warp and the fit-time views fill warped-out regions through
+    # the same helper, parameterized by center/diameter: same array, same
+    # circle, same value; a shifted circle looks outside at different pixels;
+    # a circle covering everything leaves nothing outside (fallback 0) — and
+    # the views' own call (array center, inscribed circle) lands on it too
+    import preprocessing
+
+    arr = np.zeros((40, 100), dtype=np.uint8)
+    arr[:, 50:] = 200
+    assert background_median_fill(arr, center=(0.0, 20.0), diameter=100.0) == 200
+    assert background_median_fill(arr, center=(100.0, 20.0), diameter=100.0) == 0
+    assert background_median_fill(arr, center=(50.0, 20.0), diameter=500.0) == 0
+    h, w = arr.shape
+    assert preprocessing._background_fill(arr) == background_median_fill(
+        arr, center=(w / 2, h / 2), diameter=min(h, w))
 
 
 def test_resize_yields_the_exact_square_bilinearly():

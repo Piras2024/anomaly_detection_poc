@@ -2,20 +2,29 @@
 """Experiment runner for the PatchCore POC (POC §5 experiment matrix).
 
 One `run()` call executes a single (condition, config) experiment end to end:
-split rows -> memory bank (cached) -> score the val/test/gray row sets through
-the scoring seam -> per-run artifacts. Study constants live in `PocConfig`;
+split rows (under gray_split="tag" the acceptable gray rows join training and
+the holdout keeps the gray bucket) -> memory bank (cached) -> score the
+val/test/gray row sets through the scoring seam -> per-run artifacts. Study
+constants live in `PocConfig`;
 experiment parameters come in fully specified via the design (no presets, no
 defaults: an empty design runs nothing); nothing is read from notebook globals.
-The coreset mode (fps | sequential) with its size/epoch cap is a study
-constant, not a design key: sweep it by passing modified PocConfigs. Tiled
-experiments in sequential mode fail loudly (not implemented) before fitting.
+The coreset size + epoch cap of the sequential fit and the augmentation
+policy + seed + gray split are study constants, not design keys: sweep them
+by passing modified PocConfigs. Tiled experiments fail
+loudly (not implemented: the tiled builder was retired with the FPS coreset)
+before any run dir exists.
 
 Artifacts (per run dir poc_output/runs/{stamp}_{condition}_{config}/):
   config.json   resolved config: design entry + PocConfig + bank recipe
-                (+ tile_overlap_px when the entry is a tiling one,
-                + rotation_register stats)
+                (+ rotation_register stats)
   scores.csv    per-image condition/config/bucket/subset/defect/score/latency
   metrics.json  evaluate_run() output (threshold, FPR, AUROC, recall, latency)
+                + train-good/validation-good tail metrics (p95/p99/max), and
+                under gray_split="tag" the diagnostic-only "gray_holdout"
+                section (n + tail of the held-out gray scores; per-image
+                scores in scores.csv bucket=gray) and the "gray_excluded"
+                data-QA finding (count + identities of the real-defect gray
+                rows excluded from both sides)
   maps.npz(+_index.json)  deterministic sample of test anomaly maps + top val-good maps
 Banks are cached across runs in poc_output/banks/, keyed by
 bank_{condition}_{config}_{hash8}.pt where the hash covers the condition,
@@ -39,35 +48,30 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import torch
-from tqdm.auto import tqdm
 
-from evaluation import evaluate_run
+from evaluation import (
+    TRAIN_GOOD_TAILS,
+    TAIL_STATS,
+    VAL_GOOD_TAILS,
+    evaluate_run,
+    tail_metrics,
+    val_good_scores,
+)
 import framing
-from framing import crop_of
 import intake
 from patchcore import (
     DEVICE,
     MemoryBank,
     PatchFeatureExtractor,
+    RETIRED_FPS_KEYS,
     bank_recipe,
-    default_pool_max,
-    finalize_pool,
     load_bank,
     poc_image_loader,
-    pool_cap,
     save_bank,
     set_seed,  # noqa: F401 -- re-exported: the notebook calls runner.set_seed
 )
-from preprocessing import load_frame
 from scoring import score_rows
-from tiling import (
-    make_tile_tensor,
-    tile_keeps,
-    tile_positions,
-)
 
-CANVAS_DOWNSAMPLE = 4  # maps.npz stores the tiled canvas at this downsample factor
 GOOD_MAPS_TOP_N = 20  # maps.npz also keeps the top-N val-good maps (worst false positives)
 
 
@@ -76,10 +80,11 @@ class PocConfig:
     """Study-level constants (POC §4/§6). Splits themselves are baked into the
     dataset/ tree by prepare_dataset.py (val_fraction there is informational)."""
     fpr_target: float = 0.02       # go/no-go: FPR <= 2% on validation-good
-    coreset_mode: str = "fps"      # fps (pool + farthest-point) | sequential (streaming builder)
-    coreset_size: int = 4096       # sequential: absolute bank size (dense |M|^2 fp32 distance matrix)
-    coreset_epochs: int = 5        # sequential: epoch cap (early stop on a zero-replacement epoch)
-    coreset_ratio: float = 0.1     # fps: coreset 0.1 of the pool
+    coreset_size: int = 4096       # absolute bank size (dense |M|^2 fp32 distance matrix)
+    coreset_epochs: int = 5        # epoch cap (early stop on a zero-replacement epoch)
+    augmentation: str = "none"     # fit-time view policy: none | geo | geo_photo
+    aug_seed: int = 0              # seed the fit-time views derive from (unused when none)
+    gray_split: str = "none"       # gray-zone split feeding training: none | tag
     val_fraction: float = 0.2      # 80% good -> memory bank, 20% -> validation-good
     crop_margin_px: int = 220      # Lever 0 margin: jitter + defect radius at piece border
     crop_mode: str = "auto"        # auto | fixed | content
@@ -92,25 +97,59 @@ class PocConfig:
     tile_topk: int = 3             # image score = mean of top-k tile scores (tiling config)
     tile_pad_px: int = 100         # piece-bbox pad for tile filtering (tiling config)
     contact_sheet_n: int = 50      # heatmap contact sheet size (study: ~50 sampled scraps)
-    pool_max_gpu: int = 500_000    # fps: patch-pool RAM guards
-    pool_max_cpu: int = 100_000
-    vram_fraction: float = 0.45    # fps: GPU pool guard, fraction of total VRAM for the pool
 
 
-CORESET_MODES = ("fps", "sequential")
+AUGMENTATIONS = ("none", "geo", "geo_photo")
+GRAY_SPLITS = ("none", "tag")
 
 
-def check_coreset_mode(name, cfg, poc):
-    """Fail loudly before any fitting work when the study's coreset mode can't
-    serve this experiment: an unknown mode, or a tiled experiment in
-    sequential mode (the tiled loop does not feed the sequential builder yet —
-    never a silent FPS fallback masquerading as sequential)."""
-    if poc.coreset_mode not in CORESET_MODES:
-        raise ValueError(f"unknown coreset_mode {poc.coreset_mode!r} (allowed: {list(CORESET_MODES)})")
-    if cfg.get("tiling") and poc.coreset_mode == "sequential":
+def check_fit_support(name, cfg, poc):
+    """Fail loudly before any fitting work when no builder can serve this
+    experiment: the tiled fit loop was retired with the FPS coreset it fed,
+    so tiling design entries have no fit path (never a silent global refit) —
+    and the augmented epoch stream is the global fit path only, so an
+    augmented tiled entry names its policy in the same failure."""
+    if cfg.get("tiling"):
+        if poc.augmentation != "none":
+            raise NotImplementedError(
+                f"{name}: tiled experiments do not support "
+                f"augmentation={poc.augmentation!r} — the fit-time view stream is "
+                "the global fit path only; use augmentation='none' or a global entry")
         raise NotImplementedError(
-            f"{name}: tiled experiments do not support coreset_mode='sequential' yet — "
-            "use coreset_mode='fps' for tiling entries")
+            f"{name}: tiled experiments have no fit path — the tiled builder was "
+            "retired with the FPS coreset; use a global (non-tiling) entry")
+
+
+def check_study_values(poc):
+    """Fail loudly on unknown study-level augmentation/gray-split policies, on
+    a study configuration still carrying a retired FPS key, and on an
+    augmentation policy without the integer seed its views draw from, before
+    any fitting work (the old mode-check style: name the value, list the
+    allowed ones)."""
+    retired = sorted(k for k in RETIRED_FPS_KEYS if hasattr(poc, k))
+    if retired:
+        raise ValueError(f"retired FPS study key(s) {', '.join(retired)}: "
+                         "FPS mode was removed (use sequential)")
+    if poc.augmentation not in AUGMENTATIONS:
+        raise ValueError(f"unknown augmentation {poc.augmentation!r} "
+                         f"(allowed: {list(AUGMENTATIONS)})")
+    if poc.gray_split not in GRAY_SPLITS:
+        raise ValueError(f"unknown gray_split {poc.gray_split!r} "
+                         f"(allowed: {list(GRAY_SPLITS)})")
+    if poc.augmentation != "none" and (not isinstance(poc.aug_seed, int)
+                                       or isinstance(poc.aug_seed, bool)):
+        raise ValueError(f"augmentation {poc.augmentation!r} draws its fit-time views "
+                         f"from aug_seed: set an integer aug_seed, got {poc.aug_seed!r}")
+
+
+def check_study_keys(study):
+    """Fail loudly on a study-configuration mapping (the persisted flip
+    overrides, a hand-written study dict) still carrying a retired FPS key:
+    FPS mode was removed (use sequential) — no silent fallback exists."""
+    retired = sorted(RETIRED_FPS_KEYS & set(study))
+    if retired:
+        raise ValueError(f"retired FPS study key(s) {', '.join(retired)}: "
+                         "FPS mode was removed (use sequential)")
 
 
 def find_root():
@@ -208,18 +247,17 @@ def run_design(design, condition, manifest, crop_rects, root, banks_dir,
     No presets and no defaults: an empty design prints a notice, runs nothing
     and creates no run dirs. Each entry carries every parameter explicitly;
     its `name` labels the run dir/bank/reports (reusing an existing label with
-    identical parameters reuses the cached bank). Tiling entries report their
-    derived overlap (tile_size - tile_stride) in the banner and in the run's
-    config.json. runs_dir defaults to {root}/poc_output/runs. The study's
-    coreset mode is checked against every entry before any run dir exists.
+    identical parameters reuses the cached bank). Every entry is checked for
+    fit support (tiling has no fit path) before any run dir exists.
     """
     runs = validate_design(design)
     if not runs:
         print("no experiments in design")
         return {}
     poc = poc or PocConfig()
+    check_study_values(poc)
     for name, cfg in runs:
-        check_coreset_mode(name, cfg, poc)
+        check_fit_support(name, cfg, poc)
     runs_dir = Path(runs_dir) if runs_dir else Path(root) / "poc_output" / "runs"
     results = {}
     for name, cfg in runs:
@@ -238,25 +276,41 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
     scores DataFrame.
 
     manifest must be the framing-augmented one (framing.ensure output).
+    Under gray_split="tag" the pure intake.split_gray_by_tag partitions the
+    gray bucket at the training-row assembly: acceptable rows join training
+    (a new bank cache key), the holdout is scored in-run and reported in its
+    own diagnostic-only metrics section (never in evaluate_run/go-no-go), and
+    the real-defect rows surface as a data-QA finding in log + summary. Every
+    run's metrics also carry train-good and validation-good p95/p99/max tail
+    metrics (train scored post-fit through the scoring seam).
     """
     poc = poc or PocConfig()
-    check_coreset_mode(name, cfg, poc)
+    check_fit_support(name, cfg, poc)
+    check_study_values(poc)
     keep_maps = poc.contact_sheet_n if keep_maps is None else keep_maps
     root, run_dir, banks_dir = Path(root), Path(run_dir), Path(banks_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     banks_dir.mkdir(parents=True, exist_ok=True)
 
-    overlap = cfg["tile_size"] - cfg["tile_stride"] if cfg.get("tiling") else None
     banner = f"=== {condition}/{name} | backbone={poc.backbone} | cfg={cfg}"
-    if overlap is not None:
-        banner += f" | tile overlap {overlap} px"
     print(banner)
 
     sub = manifest[(manifest.condition == condition) & manifest.in_poc].copy()
     buckets = intake.split_rows(manifest, condition, crop_rects if cfg["crop"] else None)
+    gray_excluded = None
+    if poc.gray_split == "tag":
+        additions, buckets["gray"], gray_excluded = intake.split_gray_by_tag(buckets["gray"])
+        buckets["train"] = pd.concat([buckets["train"], additions], ignore_index=True)
+        print(f"gray-split 'tag': {len(additions)} acceptable gray rows joined training, "
+              f"{len(buckets['gray'])} held out for the contamination diagnostic, "
+              f"{len(gray_excluded)} real-defect rows excluded")
+        if len(gray_excluded):
+            defects = ", ".join(sorted(gray_excluded.defect.astype(str).unique()))
+            print(f"data-QA finding: {len(gray_excluded)} gray-zone row(s) are real-defect "
+                  f"images ({defects}) — excluded from both sides: "
+                  f"{', '.join(gray_excluded.rel_path)}")
     train_rows = buckets["train"]
 
-    pool_max = default_pool_max(poc.pool_max_gpu, poc.pool_max_cpu)
     extractor = PatchFeatureExtractor(poc.backbone, tuple(cfg["layers"])).to(DEVICE).eval()
     rot_stats = {"requested": bool(cfg["rotation"])}
     if cfg["rotation"]:
@@ -270,80 +324,35 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
                   "Drop 'rotation' from the design entry for such conditions.")
     rect = crop_rects.get(condition)
     crop_side = int(rect["w"]) if cfg["crop"] and rect is not None and rect["mode"] == "fixed" else None
-    tiling = bool(cfg["tiling"])
     recipe = bank_recipe(
-        poc.backbone, list(cfg["layers"]), tiling,
-        rotation=False if tiling else bool(cfg["rotation"]),
-        input_size=None if tiling else cfg["input_size"],
-        tile_size=cfg["tile_size"] if tiling else None,
-        tile_stride=cfg["tile_stride"] if tiling else None,
-        crop_mode=poc.crop_mode, crop_margin_px=poc.crop_margin_px, crop_side=crop_side,
-        tile_pad_px=poc.tile_pad_px if tiling else None,
-        coreset_mode=poc.coreset_mode, coreset_size=poc.coreset_size,
-        coreset_epochs=poc.coreset_epochs,
-        coreset_ratio=poc.coreset_ratio, pool_seed=0,
-        pool_max_gpu=poc.pool_max_gpu, pool_max_cpu=poc.pool_max_cpu,
-        vram_fraction=poc.vram_fraction)
+        poc.backbone, list(cfg["layers"]), False, rotation=bool(cfg["rotation"]),
+        input_size=cfg["input_size"], crop_mode=poc.crop_mode,
+        crop_margin_px=poc.crop_margin_px, crop_side=crop_side,
+        coreset_size=poc.coreset_size, coreset_epochs=poc.coreset_epochs,
+        augmentation=poc.augmentation, aug_seed=poc.aug_seed, gray_split=poc.gray_split)
     bp = bank_path(banks_dir, condition, name, train_rows.rel_path.tolist(), recipe)
     with open(run_dir / "config.json", "w") as f:
         json.dump({"condition": condition, "cfg_name": name, "config": cfg, "poc": asdict(poc),
                    "force_refit": force_refit, "bank": bp.name, "recipe": recipe,
-                   "pipeline_version": framing.PIPELINE_VERSION, "rotation_register": rot_stats,
-                   **({"tile_overlap_px": overlap} if overlap is not None else {})},
+                   "pipeline_version": framing.PIPELINE_VERSION, "rotation_register": rot_stats},
                   f, indent=2, default=str)
 
     recs = {}
-    if cfg.get("tiling"):
-        if bp.exists() and not force_refit:
-            bank = load_bank(bp, expected_recipe=recipe)
-        else:
-            bank = MemoryBank()
-            pool_feats, pool_budget = [], None
-            rng = np.random.default_rng(recipe["pool_seed"])
-            for _, row in tqdm(list(train_rows.iterrows()), desc="train tiles", leave=False):
-                crop = crop_of(row) if cfg["crop"] else None
-                img = load_frame(root / row.rel_path, row, rotation=False,
-                                 crop=bool(cfg["crop"]))
-                ts, stride = cfg["tile_size"], cfg["tile_stride"]
-                ys, xs = tile_positions(*img.shape, ts, stride)
-                ox, oy = (int(row.crop_x), int(row.crop_y)) if crop else (0, 0)
-                tiles = [(ty, tx, img[ty:ty + ts, tx:tx + ts]) for ty in ys for tx in xs
-                         if tile_keeps(row, ty, tx, ts, ox, oy, pad_px=poc.tile_pad_px)]
-                if not tiles:
-                    tiles = [(ty, tx, img[ty:ty + ts, tx:tx + ts]) for ty in ys for tx in xs]
-                n_tiles_est = max(1, len(ys) * len(xs))
-                for i in range(0, len(tiles), 8):
-                    batch = torch.cat([make_tile_tensor(t[2]) for t in tiles[i:i + 8]]).to(DEVICE)
-                    f = extractor(batch)
-                    if pool_budget is None:
-                        pool_budget = pool_cap(f.shape[1], pool_max, vram_fraction=poc.vram_fraction)
-                    k = max(1, min(ts * ts // 64, pool_budget // max(1, len(train_rows) * n_tiles_est)))
-                    for j in range(f.shape[0]):
-                        fm = f[j].permute(1, 2, 0).reshape(-1, f.shape[1])
-                        idx = rng.choice(fm.shape[0], size=min(k, fm.shape[0]), replace=False)
-                        pool_feats.append(fm[idx].cpu().numpy())
-            bank.bank, bank.meta = finalize_pool(pool_feats, recipe, pool_budget, DEVICE)
-            save_bank(bank, bp)
+    S = cfg["input_size"]
+    if not cfg["crop"]:
+        for df_ in buckets.values():
+            df_.loc[:, ["crop_x", "crop_y", "crop_w"]] = np.nan
 
-        for bucket in ("val", "test", "gray"):
-            recs[bucket] = score_rows(buckets[bucket], root, extractor, bank, cfg, poc)
+    if bp.exists() and not force_refit:
+        bank = load_bank(bp, expected_recipe=recipe)
     else:
-        S = cfg["input_size"]
-        if not cfg["crop"]:
-            for df_ in buckets.values():
-                df_.loc[:, ["crop_x", "crop_y", "crop_w"]] = np.nan
+        fit_loader = poc_image_loader(train_rows, S, root,
+                                      rotation=bool(cfg["rotation"]))
+        bank = MemoryBank().fit(extractor, fit_loader, recipe=recipe)
+        save_bank(bank, bp)
 
-        if bp.exists() and not force_refit:
-            bank = load_bank(bp, expected_recipe=recipe)
-        else:
-            fit_loader = poc_image_loader(train_rows, S, root,
-                                          rotation=bool(cfg["rotation"]))
-            bank = MemoryBank().fit(extractor, fit_loader, recipe=recipe,
-                                    pool_max=pool_max)
-            save_bank(bank, bp)
-
-        for bucket in ("val", "test", "gray"):
-            recs[bucket] = score_rows(buckets[bucket], root, extractor, bank, cfg, poc)
+    for bucket in ("val", "test", "gray"):
+        recs[bucket] = score_rows(buckets[bucket], root, extractor, bank, cfg, poc)
 
     out_rows = []
     for bucket, bucket_recs in recs.items():
@@ -356,6 +365,18 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
     res = pd.DataFrame(out_rows)
     res.to_csv(run_dir / "scores.csv", index=False)
 
+    # Good-score tails (spec "Tail metrics"): train-good scored post-fit
+    # through the same seam (one extra pass over the train set — accepted
+    # cost), validation-good already a by-product of threshold setting. The
+    # train scores stay out of scores.csv/res — the tail lives in metrics.json.
+    # Keys from the shared evaluation constants, never re-spelled here.
+    train_good = score_rows(train_rows, root, extractor, bank, cfg, poc)
+    train_stats = tail_metrics([r["score"] for r in train_good])
+    tail = {key: train_stats[stat]
+            for key, stat in zip(TRAIN_GOOD_TAILS, TAIL_STATS)}
+    val_stats = tail_metrics(val_good_scores(res))
+    tail.update({key: val_stats[stat] for key, stat in zip(VAL_GOOD_TAILS, TAIL_STATS)})
+
     if keep_maps and recs.get("test"):
         test_recs = recs["test"]
         if len(test_recs) > keep_maps:
@@ -363,18 +384,29 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
             test_recs = [test_recs[i] for i in sorted(rng.sample(range(len(test_recs)), keep_maps))]
         good_recs = sorted(recs.get("val") or [], key=lambda r: r["score"], reverse=True)[:GOOD_MAPS_TOP_N]
         map_recs = test_recs + good_recs
-        # The seam returns maps at native/working resolution; tiled runs store
-        # the canvas downsampled by CANVAS_DOWNSAMPLE, global runs the full
-        # working-resolution map.
         np.savez_compressed(run_dir / "maps.npz",
-                            **{f"map_{i:03d}":
-                               (r["cmap"][::CANVAS_DOWNSAMPLE, ::CANVAS_DOWNSAMPLE]
-                                if tiling else r["cmap"]).astype(np.float16)
+                            **{f"map_{i:03d}": r["cmap"].astype(np.float16)
                                for i, r in enumerate(map_recs)})
         with open(run_dir / "maps_index.json", "w") as f:
             json.dump([r["row"].rel_path for r in map_recs], f)
 
-    metrics = {"condition": condition, "config": name, **evaluate_run(res, poc.fpr_target)}
+    metrics = {"condition": condition, "config": name, **evaluate_run(res, poc.fpr_target),
+               **tail}
+    if poc.gray_split == "tag":
+        # The holdout's own summary section — diagnostic only (the gray rows
+        # are neither val-good negatives nor scrap positives, so they never
+        # enter evaluate_run), its per-image scores in scores.csv under
+        # bucket=gray; the excluded real-defect rows were never scored, so
+        # their identities live only here.
+        holdout = [r["score"] for r in recs["gray"]]
+        stats = (tail_metrics(holdout) if holdout
+                 else {"p95": None, "p99": None, "max": None})
+        metrics["gray_holdout"] = {"n": len(holdout), **stats}
+        metrics["gray_excluded"] = {"n": len(gray_excluded),
+                                    "defects": sorted(gray_excluded.defect.astype(str).unique()),
+                                    "paths": list(gray_excluded.rel_path)}
+        print(f"gray holdout (diagnostic only, outside go/no-go): n={metrics['gray_holdout']['n']} | "
+              f"p95 {stats['p95']} | p99 {stats['p99']} | max {stats['max']}")
     with open(run_dir / "metrics.json", "w") as f:
         json.dump(metrics, f, indent=2)
 

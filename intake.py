@@ -21,6 +21,17 @@ condition, exactly the affected images that will be scored on the fallback
 (the scored buckets val/test/gray; train rows are fit on, never scored); with
 crop_rects=None rows pass through untouched.
 
+split_gray_by_tag(gray) partitions the gray bucket into (train_additions,
+holdout, excluded) for the gray-zone tag-split arm: rows are classified by
+the verdict suffixes re-parsed from their filename stem — buono/buona/
+accettabile join training-good, dubbio/dubbia/sporco and rows without a
+verdict token hold out, and real-defect rows (the ammaccatura find) join
+neither side as the data-QA finding. The classification reads the filenames,
+never the canonical all_tags column: canon_tag collapses buono/buona AND
+dubbia into "dubbio", so the column cannot separate the two halves.
+Deterministic from the rows alone — no seed, no randomness, no dataset tree,
+no I/O.
+
 build_merged_manifest(manifest, seed=42) builds the merged pseudo-condition
 (spec: one study out of forate + non_forate) purely in memory: in-POC rows of
 both conditions copied with condition 'merged' and rewritten split fields —
@@ -32,6 +43,7 @@ time instead of silently skewing the experiment.
 
 Read-side only: the two manifest writers stay frozen and keep their own
 column lists by design."""
+import re
 import warnings
 from pathlib import Path
 
@@ -98,6 +110,78 @@ def split_rows(manifest, condition, crop_rects=None):
                           f"the condition-fixed fallback crop: {', '.join(named)}",
                           FallbackCropWarning, stacklevel=2)
     return buckets
+
+
+# Read-side copy of the write-side verdict grammar (prepare_dataset.py,
+# duplicated by restore_manifest.py for the same reason): canon_tag collapses
+# buono/buona AND dubbia into "dubbio", so the canonical all_tags column
+# cannot distinguish acceptable from doubtful and the gray split re-parses
+# the verdict suffixes from the filename stem instead.
+FNAME_RE = re.compile(
+    r"^ADRC_AUTO_Tray(?P<tray>\w+?)_Pos(?P<pos>\w+)_Area(?P<area>\w+)_Res(?P<res>\w+?)_Scc(?P<scc>\d+)_(?P<ts>\d+)(?P<rest>.*)$",
+    re.IGNORECASE,
+)
+REAL_DEFECTS = ["bave", "ammaccatura", "graffio", "scalino", "centrali"]
+
+
+def canon_tag(tag):
+    t = tag.strip().lower()
+    if t.startswith("bav"):
+        return "bave"
+    if t.startswith("ammacca"):
+        return "ammaccatura"
+    if t.startswith("graffi"):
+        return "graffio"
+    if t.startswith(("dubb", "buon")):
+        return "dubbio"
+    return t
+
+
+def _gray_verdict(rel_path):
+    """One gray row's verdict class re-parsed from its filename stem, the way
+    parse_rows reads the write-side grammar: 'defect' (a real-defect token —
+    the ammaccatura find), 'acceptable' (buono/buona/accettabile), 'doubtful'
+    (dubbio/dubbia/sporco) or 'untagged' (no verdict token). The tokens go
+    through the read-side canon_tag instead of a parallel startswith
+    encoding; acceptable is decided before doubtful because canon_tag
+    collapses buono/buona into 'dubbio' — the collapse the gray split exists
+    to undo — so the raw 'buon' prefix is the one verdict knowledge canon_tag
+    throws away and must keep here, documented."""
+    stem = Path(rel_path).stem
+    m = FNAME_RE.match(stem)
+    raw = re.split(r"[_\s]+", m.group("rest") if m else stem)
+    tokens = [t.strip().lower() for t in raw if t.strip()]
+    if any(canon_tag(t) in REAL_DEFECTS for t in tokens):
+        return "defect"
+    if any(t.startswith("buon") or canon_tag(t) == "accettabile" for t in tokens):
+        return "acceptable"
+    if any(canon_tag(t) in ("dubbio", "sporco") for t in tokens):
+        return "doubtful"
+    return "untagged"
+
+
+def split_gray_by_tag(gray):
+    """The gray-zone tag split: the gray bucket partitioned into
+    (train_additions, holdout, excluded) by the verdict suffixes re-parsed
+    from each row's filename — buono/buona/accettabile join training-good,
+    dubbio/dubbia/sporco and rows without a verdict token hold out, and the
+    real-defect rows join neither side. The excluded partition is the
+    data-QA finding (the ammaccatura rows tagged inside the good folders):
+    count and identities stay reportable — defect and qa_flags travel with
+    the rows — and a manifest whose defect column or defect_tagged_in_good
+    qa flag names a real defect is excluded even where the filename parse
+    alone would miss it. gray is the "gray" bucket as split_rows produces
+    it; the three results are disjoint copies in manifest order, together
+    covering every input row, safe to mutate downstream. Deterministic from
+    the rows alone: no seed, no randomness, no dataset tree, no I/O."""
+    verdicts = gray.rel_path.map(_gray_verdict)
+    defect_column = gray.defect.astype(str).str.strip().str.lower().isin(REAL_DEFECTS)
+    defect_flag = gray.qa_flags.astype(str).str.split(";").apply(
+        lambda flags: "defect_tagged_in_good" in flags)
+    excluded = (verdicts == "defect") | defect_column | defect_flag
+    train = (verdicts == "acceptable") & ~excluded
+    holdout = (verdicts == "doubtful") | (verdicts == "untagged")
+    return gray[train].copy(), gray[holdout & ~excluded].copy(), gray[excluded].copy()
 
 
 MERGED_CONDITION = "merged"

@@ -99,7 +99,6 @@ def test_block_g_six_entries_with_right_pools_and_designs():
     assert len(by_label) == 6
     for label, pool, size, design in G_EXPECTED:
         label_, poc, design_ = by_label[label]
-        assert poc.coreset_mode == "sequential"
         assert poc.coreset_size == size
         assert poc.coreset_epochs == 5  # riusa il poc seq() esistente: solo rescoring
         assert poc.score_pool == pool
@@ -108,6 +107,13 @@ def test_block_g_six_entries_with_right_pools_and_designs():
         if pool == "toppct":
             assert poc.score_toppct == 0.01
         assert design_ == [design]
+
+
+def test_fps_arms_are_gone():
+    labels = [item[0] for item in night_run.PLAN]
+    assert not any("fps" in label.lower() for label in labels)
+    assert not any(entry.get("tiling")
+                   for _, _, design in night_run.PLAN for entry in design)
 
 
 def test_p99_entry_is_gone():

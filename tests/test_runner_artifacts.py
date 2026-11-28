@@ -3,10 +3,11 @@
 a fake extractor, tiny synthetic banks and tiny gray PNGs in temp dirs. The
 run artifacts must match the scoring seam's own records: scores.csv columns
 and score values equal through score_rows, maps.npz/maps_index.json content
-(tiled runs store the canvas downsampled by 4, global runs the full
-working-resolution map; float16; no keep_maps sampling below the sample size),
-config.json keys unchanged, and the first scored image of every bucket warmup
-(NaN latency). No GPU, no dataset tree, no internal-helper inspection."""
+(full working-resolution map; float16; no keep_maps sampling below the sample
+size), config.json keys unchanged, and the first scored image of every bucket
+warmup (NaN latency). No GPU, no dataset tree, no internal-helper inspection.
+(Tiled design entries fail loudly before any run dir — see
+test_runner_coreset_mode.)"""
 import json
 import tempfile
 from pathlib import Path
@@ -40,6 +41,7 @@ def build_manifest(entries):
         "frame_clipped": [False] * len(entries),
         "rot_ok": [False] * len(entries),
         "defect": [e["defect"] for e in entries],
+        "qa_flags": [e.get("qa_flags", "") for e in entries],
         "rel_path": [e["rel_path"] for e in entries],
         "crop_x": nan, "crop_y": nan, "crop_w": nan,
         "bbox_x": nan, "bbox_y": nan, "bbox_d": nan,
@@ -79,10 +81,10 @@ def run_once(tmp, name, cfg, poc=None, run_name="run"):
     return root, manifest, banks, run_dir
 
 
-def assert_artifacts_match_seam(run_dir, banks, root, manifest, cfg, tiled):
+def assert_artifacts_match_seam(run_dir, banks, root, manifest, cfg):
     with open(run_dir / "config.json") as f:
         cfg_json = json.load(f)
-    assert set(cfg_json) == CONFIG_KEYS | ({"tile_overlap_px"} if tiled else set())
+    assert set(cfg_json) == CONFIG_KEYS
 
     res = pd.read_csv(run_dir / "scores.csv")
     assert list(res.columns) == SCORE_COLUMNS
@@ -101,7 +103,8 @@ def assert_artifacts_match_seam(run_dir, banks, root, manifest, cfg, tiled):
         assert test_res.score[i] == rec["score"]
 
     # Maps contract (robust-pooling era): the sampled test maps plus the
-    # top-N val-good maps (worst false positives), test sample first.
+    # top-N val-good maps (worst false positives), test sample first, at the
+    # native working resolution.
     val_rows = manifest[(manifest.subset == "good")
                         & (manifest.split == "val")].reset_index(drop=True)
     val_recs = score_rows(val_rows, root, BlockMeanExtractor(), bank, cfg,
@@ -115,21 +118,12 @@ def assert_artifacts_match_seam(run_dir, banks, root, manifest, cfg, tiled):
     npz = np.load(run_dir / "maps.npz")
     assert set(npz.files) == {f"map_{i:03d}" for i in range(len(map_recs))}
     for i, rec in enumerate(map_recs):
-        expected = rec["cmap"][::4, ::4] if tiled else rec["cmap"]
         stored = npz[f"map_{i:03d}"]
         assert stored.dtype == np.float16
-        assert np.array_equal(stored, expected.astype(np.float16))
+        assert np.array_equal(stored, rec["cmap"].astype(np.float16))
 
 
 def test_run_global_artifacts_match_the_scoring_seam():
     with tempfile.TemporaryDirectory() as d:
         root, manifest, banks, run_dir = run_once(d, "global", GLOBAL_CFG)
-        assert_artifacts_match_seam(run_dir, banks, root, manifest, GLOBAL_CFG,
-                                    tiled=False)
-
-
-def test_run_tiled_artifacts_store_canvas_downsampled_by_4():
-    with tempfile.TemporaryDirectory() as d:
-        root, manifest, banks, run_dir = run_once(d, "tiled", TILED_CFG)
-        assert_artifacts_match_seam(run_dir, banks, root, manifest, TILED_CFG,
-                                    tiled=True)
+        assert_artifacts_match_seam(run_dir, banks, root, manifest, GLOBAL_CFG)
