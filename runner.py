@@ -246,6 +246,18 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
 
     sub = manifest[(manifest.condition == condition) & manifest.in_poc].copy()
     buckets = intake.split_rows(manifest, condition, crop_rects if cfg["crop"] else None)
+    gray_excluded = None
+    if poc.gray_split == "tag":
+        additions, buckets["gray"], gray_excluded = intake.split_gray_by_tag(buckets["gray"])
+        buckets["train"] = pd.concat([buckets["train"], additions], ignore_index=True)
+        print(f"gray-split 'tag': {len(additions)} acceptable gray rows joined training, "
+              f"{len(buckets['gray'])} held out for the contamination diagnostic, "
+              f"{len(gray_excluded)} real-defect rows excluded")
+        if len(gray_excluded):
+            defects = ", ".join(sorted(gray_excluded.defect.astype(str).unique()))
+            print(f"data-QA finding: {len(gray_excluded)} gray-zone row(s) are real-defect "
+                  f"images ({defects}) — excluded from both sides: "
+                  f"{', '.join(gray_excluded.rel_path)}")
     train_rows = buckets["train"]
 
     extractor = PatchFeatureExtractor(poc.backbone, tuple(cfg["layers"])).to(DEVICE).eval()
