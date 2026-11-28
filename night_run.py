@@ -223,6 +223,70 @@ def format_flip(condition, verdict):
             f"augmentation={study['augmentation']!r}, aug_seed={study['aug_seed']}, "
             f"gray_split={study['gray_split']!r}")
 
+# story 29 — il flip di default atterra senza migrazione separata: le tre
+# policy knob del braccio vincente diventano l'override di studio della
+# condizione, persistiti in JSON accanto agli output notturni (l'ultima run
+# vincente sostituisce quella salvata) e applicati dall'assembly della notte
+# sopra i default del codice per le run di studio della condizione. I bracci
+# fattoriali (blocco H) mantengono le proprie policy: sono l'esperimento
+# giudicato, non la configurazione governata dal flip.
+FLIP_PATH = OUT / "study_flips.json"
+
+
+def load_flips(path=None):
+    """Gli override di studio persistiti per condizione ({condizione: {arm,
+    night, study}}), l'ultima run vincente per costruzione; {} se nessun flip
+    è mai atterrato. Sola lettura."""
+    path = Path(FLIP_PATH if path is None else path)
+    if not path.exists():
+        return {}
+    with open(path) as f:
+        return json.load(f)
+
+
+def persist_flip(condition, verdict, path=None):
+    """Un passo oltre format_flip (spec story 29): le policy knob del braccio
+    vincente diventano l'override di studio della condizione, persistiti nel
+    file dei flip. Nessun braccio passato non cambia nulla — né scrive, né
+    revierte un flip precedente; una run vincente più recente sostituisce
+    quella salvata. Torna il path scritto, o None quando non c'è nulla da
+    persistere."""
+    winner = verdict["winner"]
+    if winner is None:
+        return None
+    path = Path(FLIP_PATH if path is None else path)
+    flips = load_flips(path)
+    flips[condition] = {"arm": winner, "night": NIGHT,
+                        "study": dict(verdict["verdicts"][winner]["study"])}
+    with open(path, "w") as f:
+        json.dump(flips, f, indent=2, sort_keys=True)
+    return path
+
+
+def apply_flip(poc, condition, flips=None):
+    """La PocConfig di notte di una entry con il flip persistito della
+    condizione applicato sopra i default del codice: le tre policy knob del
+    braccio vincente sostituiscono quelle della entry, tutto il resto resta.
+    Nessun flip salvato per la condizione -> la poc passa indenne. Un override
+    che porti una chiave ritirata (FPS) fallisce a voce alta attraverso
+    runner.check_study_keys, prima di qualsiasi run dir."""
+    flip = (load_flips() if flips is None else flips).get(condition)
+    if not flip:
+        return poc
+    study = flip["study"]
+    runner.check_study_keys(study)
+    return dataclasses.replace(poc, **study)
+
+
+def format_applied_flip(condition, flip):
+    """Riga di log che riporta il flip appena applicato dall'assembly: quale
+    braccio ha atterrato, da quale notte, e le tre policy knob ora governate
+    dalle run di studio della condizione."""
+    study = flip["study"]
+    return (f"{condition}: persisted flip applied ({flip['arm']}, night {flip['night']}) — "
+            f"augmentation={study['augmentation']!r}, aug_seed={study['aug_seed']}, "
+            f"gray_split={study['gray_split']!r}")
+
 # nessun nuovo esperimento parte dopo quest'ora (quello in corso finisce)
 DEADLINE = (datetime.now() + timedelta(days=1)).replace(hour=8, minute=45, second=0, microsecond=0)
 
@@ -304,7 +368,14 @@ def main():
     log(f"night {NIGHT} | conditions {sel} | deadline {DEADLINE:%Y-%m-%d %H:%M}")
     for cond, block in conditions:
         log(f"{time.strftime('%H:%M:%S')} | ===== {tag(cond, block)} =====")
+        flips = load_flips()
+        if cond in flips and block != FACTORIAL_BLOCK:
+            log(f"{time.strftime('%H:%M:%S')} | " + format_applied_flip(cond, flips[cond]))
         for label, poc, design in select_plan(PLAN, block, cond):
+            # il flip governa le run di studio (blocchi statici); i bracci
+            # fattoriali (blocco H) mantengono le proprie policy
+            study_poc = (poc if block_of(label) == FACTORIAL_BLOCK
+                         else apply_flip(poc, cond, flips))
             for entry in design:
                 head = f"{time.strftime('%H:%M:%S')} | {cond} | {label} | {entry['name']}"
                 if datetime.now() >= DEADLINE:
@@ -316,7 +387,7 @@ def main():
                 t0, status = time.time(), "ok"
                 try:
                     runner.run_design([entry], cond, manifest, crop_rects,
-                                      root=ROOT, banks_dir=BANKS_DIR, poc=poc, force_refit=False)
+                                      root=ROOT, banks_dir=BANKS_DIR, poc=study_poc, force_refit=False)
                 except Exception:
                     status = "FAILED\n" + traceback.format_exc()
                 # fuori dall'except: il traceback (e i tensori nei suoi frame) è già rilasciato
@@ -340,6 +411,9 @@ def main():
                     + traceback.format_exc())
                 continue
             log(f"{time.strftime('%H:%M:%S')} | " + format_flip(cond, verdict))
+            flip_path = persist_flip(cond, verdict)
+            if flip_path is not None:
+                log(f"{cond}: flip persisted -> {flip_path.name}")
 
     # riepilogo a fine notte
     df = evaluation.summary_table(RUNS_DIR)
