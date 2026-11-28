@@ -6,7 +6,9 @@ quantile (default) or rank = k-th highest score with k = floor(fpr_target ·
 n), see threshold() — and the go/no-go verdicts. Metrics per run: image
 AUROC (validation-good as negatives, scraps as positives), F1-max,
 per-defect-family recall at the threshold, empirical FPR, latency
-(median/p95 over warm scoring passes).
+(median/p95 over warm scoring passes), plus the good-score tail
+(p95/p99/max via tail_metrics — the runner composes it into metrics.json for
+train-good and validation-good).
 
 Runs live in poc_output/runs/{timestamp}_{condition}_{config}/ with
 scores.csv + metrics.json; `latest_run_dir` picks a run dir by anchored
@@ -110,6 +112,18 @@ def recalibrate_f1max(res):
 def val_good_scores(res):
     """Score Series of one run's validation-good images (glossary: validation-good)."""
     return res[(res.bucket == "val") & (res.subset == "good")].score
+
+
+def tail_metrics(scores):
+    """Good-score tail of one score set — p95/p99/max anomaly score, rounded
+    like the metric dicts (4 decimals). Empty input raises loudly: a vacuous
+    tail must never look like a number (the threshold() convention)."""
+    s = np.asarray(list(scores), dtype=float)
+    if s.size == 0:
+        raise ValueError("empty good-score set: tail metrics would be a silent NaN")
+    return {"p95": round(float(np.quantile(s, 0.95)), 4),
+            "p99": round(float(np.quantile(s, 0.99)), 4),
+            "max": round(float(np.max(s)), 4)}
 
 
 def evaluate_run(res, fpr_target=0.02, rule="quantile"):

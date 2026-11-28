@@ -2,8 +2,10 @@
 """Experiment runner for the PatchCore POC (POC §5 experiment matrix).
 
 One `run()` call executes a single (condition, config) experiment end to end:
-split rows -> memory bank (cached) -> score the val/test/gray row sets through
-the scoring seam -> per-run artifacts. Study constants live in `PocConfig`;
+split rows (under gray_split="tag" the acceptable gray rows join training and
+the holdout keeps the gray bucket) -> memory bank (cached) -> score the
+val/test/gray row sets through the scoring seam -> per-run artifacts. Study
+constants live in `PocConfig`;
 experiment parameters come in fully specified via the design (no presets, no
 defaults: an empty design runs nothing); nothing is read from notebook globals.
 The coreset size + epoch cap of the sequential fit and the augmentation
@@ -17,6 +19,12 @@ Artifacts (per run dir poc_output/runs/{stamp}_{condition}_{config}/):
                 (+ rotation_register stats)
   scores.csv    per-image condition/config/bucket/subset/defect/score/latency
   metrics.json  evaluate_run() output (threshold, FPR, AUROC, recall, latency)
+                + train-good/validation-good tail metrics (p95/p99/max), and
+                under gray_split="tag" the diagnostic-only "gray_holdout"
+                section (n + tail of the held-out gray scores; per-image
+                scores in scores.csv bucket=gray) and the "gray_excluded"
+                data-QA finding (count + identities of the real-defect gray
+                rows excluded from both sides)
   maps.npz(+_index.json)  deterministic sample of test anomaly maps + top val-good maps
 Banks are cached across runs in poc_output/banks/, keyed by
 bank_{condition}_{config}_{hash8}.pt where the hash covers the condition,
@@ -41,7 +49,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from evaluation import evaluate_run
+from evaluation import evaluate_run, tail_metrics, val_good_scores
 import framing
 import intake
 from patchcore import (
@@ -239,6 +247,13 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
     scores DataFrame.
 
     manifest must be the framing-augmented one (framing.ensure output).
+    Under gray_split="tag" the pure intake.split_gray_by_tag partitions the
+    gray bucket at the training-row assembly: acceptable rows join training
+    (a new bank cache key), the holdout is scored in-run and reported in its
+    own diagnostic-only metrics section (never in evaluate_run/go-no-go), and
+    the real-defect rows surface as a data-QA finding in log + summary. Every
+    run's metrics also carry train-good and validation-good p95/p99/max tail
+    metrics (train scored post-fit through the scoring seam).
     """
     poc = poc or PocConfig()
     check_fit_support(name, cfg, poc)
@@ -253,6 +268,18 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
 
     sub = manifest[(manifest.condition == condition) & manifest.in_poc].copy()
     buckets = intake.split_rows(manifest, condition, crop_rects if cfg["crop"] else None)
+    gray_excluded = None
+    if poc.gray_split == "tag":
+        additions, buckets["gray"], gray_excluded = intake.split_gray_by_tag(buckets["gray"])
+        buckets["train"] = pd.concat([buckets["train"], additions], ignore_index=True)
+        print(f"gray-split 'tag': {len(additions)} acceptable gray rows joined training, "
+              f"{len(buckets['gray'])} held out for the contamination diagnostic, "
+              f"{len(gray_excluded)} real-defect rows excluded")
+        if len(gray_excluded):
+            defects = ", ".join(sorted(gray_excluded.defect.astype(str).unique()))
+            print(f"data-QA finding: {len(gray_excluded)} gray-zone row(s) are real-defect "
+                  f"images ({defects}) — excluded from both sides: "
+                  f"{', '.join(gray_excluded.rel_path)}")
     train_rows = buckets["train"]
 
     extractor = PatchFeatureExtractor(poc.backbone, tuple(cfg["layers"])).to(DEVICE).eval()
@@ -309,6 +336,16 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
     res = pd.DataFrame(out_rows)
     res.to_csv(run_dir / "scores.csv", index=False)
 
+    # Good-score tails (spec "Tail metrics"): train-good scored post-fit
+    # through the same seam (one extra pass over the train set — accepted
+    # cost), validation-good already a by-product of threshold setting. The
+    # train scores stay out of scores.csv/res — the tail lives in metrics.json.
+    train_good = score_rows(train_rows, root, extractor, bank, cfg, poc)
+    tail = {f"train_good_{k}": v for k, v in tail_metrics(
+        [r["score"] for r in train_good]).items()}
+    tail.update({f"val_good_{k}": v for k, v in tail_metrics(
+        val_good_scores(res)).items()})
+
     if keep_maps and recs.get("test"):
         test_recs = recs["test"]
         if len(test_recs) > keep_maps:
@@ -322,7 +359,23 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
         with open(run_dir / "maps_index.json", "w") as f:
             json.dump([r["row"].rel_path for r in map_recs], f)
 
-    metrics = {"condition": condition, "config": name, **evaluate_run(res, poc.fpr_target)}
+    metrics = {"condition": condition, "config": name, **evaluate_run(res, poc.fpr_target),
+               **tail}
+    if poc.gray_split == "tag":
+        # The holdout's own summary section — diagnostic only (the gray rows
+        # are neither val-good negatives nor scrap positives, so they never
+        # enter evaluate_run), its per-image scores in scores.csv under
+        # bucket=gray; the excluded real-defect rows were never scored, so
+        # their identities live only here.
+        holdout = [r["score"] for r in recs["gray"]]
+        stats = (tail_metrics(holdout) if holdout
+                 else {"p95": None, "p99": None, "max": None})
+        metrics["gray_holdout"] = {"n": len(holdout), **stats}
+        metrics["gray_excluded"] = {"n": len(gray_excluded),
+                                    "defects": sorted(gray_excluded.defect.astype(str).unique()),
+                                    "paths": list(gray_excluded.rel_path)}
+        print(f"gray holdout (diagnostic only, outside go/no-go): n={metrics['gray_holdout']['n']} | "
+              f"p95 {stats['p95']} | p99 {stats['p99']} | max {stats['max']}")
     with open(run_dir / "metrics.json", "w") as f:
         json.dump(metrics, f, indent=2)
 

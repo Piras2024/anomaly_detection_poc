@@ -82,7 +82,9 @@ else:
     df["min_recall"] = df[rec].min(axis=1)
     df["GO"] = (df.auroc >= AUROC_MIN) & (df.min_recall >= RECALL_MIN) & (df.fpr <= FPR_MAX)
     cols = ["condition", "config", *POC_KEYS,
-            "auroc", "fpr", "min_recall", "GO", "median_ms", "p95_ms"] + rec
+            "auroc", "fpr", "min_recall", "GO", "median_ms", "p95_ms",
+            "train_good_p95", "train_good_p99", "train_good_max",
+            "val_good_p95", "val_good_p99", "val_good_max"] + rec
     cols = [c for c in cols if c in df.columns]
     pd.set_option("display.width", 250)
     pd.set_option("display.max_columns", None)
