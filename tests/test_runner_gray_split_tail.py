@@ -97,6 +97,28 @@ def run_gray_once(tmp, run_name, poc=None, gray_entries=GRAY_ENTRIES):
     return root, manifest, banks, run_dir
 
 
+def test_holdout_is_scored_in_its_own_section_and_out_of_go_no_go():
+    study = runner.PocConfig(backbone=FAKE, gray_split="tag")
+    with tempfile.TemporaryDirectory() as d:
+        _, _, _, run_dir = run_gray_once(d, "tagrun", poc=study)
+        res = pd.read_csv(run_dir / "scores.csv")
+        assert list(res.columns) == SCORE_COLUMNS
+        holdout = res[res.bucket == "gray"]
+        assert list(holdout.rel_path) == [DOUBTFUL, UNTAGGED]
+        scored = set(res.rel_path)
+        assert ACCEPTABLE not in scored and AMMACCATURA not in scored
+
+        section = saved_metrics(run_dir)["gray_holdout"]
+        assert section["n"] == 2
+        assert {k: section[k] for k in ("p95", "p99", "max")} == tail_of(holdout.score)
+
+        # diagnostic-only: the go/no-go metrics are exactly the val/test-only
+        # arithmetic — the holdout rows contribute nothing
+        metrics = saved_metrics(run_dir)
+        without_gray = evaluate_run(res[res.bucket != "gray"], 0.02)
+        assert {k: metrics[k] for k in without_gray} == without_gray
+
+
 def test_tag_split_trains_on_the_acceptable_gray_rows_and_only_those():
     study = runner.PocConfig(backbone=FAKE, gray_split="tag")
     with tempfile.TemporaryDirectory() as d:

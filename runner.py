@@ -339,6 +339,21 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
 
     metrics = {"condition": condition, "config": name, **evaluate_run(res, poc.fpr_target),
                **tail}
+    if poc.gray_split == "tag":
+        # The holdout's own summary section — diagnostic only (the gray rows
+        # are neither val-good negatives nor scrap positives, so they never
+        # enter evaluate_run), its per-image scores in scores.csv under
+        # bucket=gray; the excluded real-defect rows were never scored, so
+        # their identities live only here.
+        holdout = [r["score"] for r in recs["gray"]]
+        stats = (tail_metrics(holdout) if holdout
+                 else {"p95": None, "p99": None, "max": None})
+        metrics["gray_holdout"] = {"n": len(holdout), **stats}
+        metrics["gray_excluded"] = {"n": len(gray_excluded),
+                                    "defects": sorted(gray_excluded.defect.astype(str).unique()),
+                                    "paths": list(gray_excluded.rel_path)}
+        print(f"gray holdout (diagnostic only, outside go/no-go): n={metrics['gray_holdout']['n']} | "
+              f"p95 {stats['p95']} | p99 {stats['p99']} | max {stats['max']}")
     with open(run_dir / "metrics.json", "w") as f:
         json.dump(metrics, f, indent=2)
 
