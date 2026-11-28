@@ -177,10 +177,24 @@ def condition_verdict_from_runs(condition, runs_dir=None):
     """condition_verdict alimentato dalle run su disco: l'ultimo metrics.json
     di ogni braccio e controllo fattoriale sotto runs_dir (RUNS_DIR di notte
     di default). Le metriche del gemello vengono dalla sua run notturna
-    riusata — la matrice non la ri-gira mai."""
+    riusata — la matrice non la ri-gira mai. Un metrics.json che predata lo
+    schema delle code (il gemello riusato di una notte precedente) non è
+    giudicabile: l'errore nomina quale run manca di quali chiavi e il rimedio
+    (ri-girare quel controllo una volta nella matrice), così che la notte lo
+    riporti a voce alta e passi oltre invece di predicare su numeri assenti."""
     controls = factorial_controls(condition)
     configs = set(controls) | set(controls.values())
     metrics_by_config = {c: run_metrics(condition, c, runs_dir) for c in sorted(configs)}
+    stale = {c: [k for k in evaluation.ACCEPTANCE_TAILS if k not in m]
+             for c, m in metrics_by_config.items()}
+    stale = {c: keys for c, keys in stale.items() if keys}
+    if stale:
+        detail = "; ".join(f"{c} lacks {', '.join(keys)}"
+                           for c, keys in sorted(stale.items()))
+        raise ValueError(f"{condition}: metrics.json predates the tail schema — {detail}. "
+                         "Remedy: re-run that control once in the matrix "
+                         f"({tag(condition, FACTORIAL_BLOCK)} re-runs the arms; the twin "
+                         "control needs one fresh run of its own)")
     return condition_verdict(condition, metrics_by_config)
 
 
@@ -318,8 +332,12 @@ def main():
         if block in (None, FACTORIAL_BLOCK):
             try:
                 verdict = condition_verdict_from_runs(cond)
-            except Exception:
-                log(f"{cond}: factorial verdict unavailable\n" + traceback.format_exc())
+            except Exception as err:
+                # la notte continua, ma la causa va a voce alta: quale run o
+                # controllo manca di quali chiavi, il rimedio, o la run dir
+                # assente — non un "unavailable" nudo da scavi nel traceback
+                log(f"{cond}: factorial verdict unavailable — {err}\n"
+                    + traceback.format_exc())
                 continue
             log(f"{time.strftime('%H:%M:%S')} | " + format_flip(cond, verdict))
 
