@@ -86,11 +86,18 @@ AUGMENTATIONS = ("none", "geo", "geo_photo")
 GRAY_SPLITS = ("none", "tag")
 
 
-def check_fit_support(name, cfg):
+def check_fit_support(name, cfg, poc=None):
     """Fail loudly before any fitting work when no builder can serve this
     experiment: the tiled fit loop was retired with the FPS coreset it fed,
-    so tiling design entries have no fit path (never a silent global refit)."""
+    so tiling design entries have no fit path (never a silent global refit) —
+    and the augmented epoch stream is the global fit path only, so an
+    augmented tiled entry names its policy in the same failure."""
     if cfg.get("tiling"):
+        if poc is not None and poc.augmentation != "none":
+            raise NotImplementedError(
+                f"{name}: tiled experiments do not support "
+                f"augmentation={poc.augmentation!r} — the fit-time view stream is "
+                "the global fit path only; use augmentation='none' or a global entry")
         raise NotImplementedError(
             f"{name}: tiled experiments have no fit path — the tiled builder was "
             "retired with the FPS coreset; use a global (non-tiling) entry")
@@ -213,7 +220,7 @@ def run_design(design, condition, manifest, crop_rects, root, banks_dir,
     poc = poc or PocConfig()
     check_study_values(poc)
     for name, cfg in runs:
-        check_fit_support(name, cfg)
+        check_fit_support(name, cfg, poc)
     runs_dir = Path(runs_dir) if runs_dir else Path(root) / "poc_output" / "runs"
     results = {}
     for name, cfg in runs:
@@ -234,7 +241,7 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
     manifest must be the framing-augmented one (framing.ensure output).
     """
     poc = poc or PocConfig()
-    check_fit_support(name, cfg)
+    check_fit_support(name, cfg, poc)
     check_study_values(poc)
     keep_maps = poc.contact_sheet_n if keep_maps is None else keep_maps
     root, run_dir, banks_dir = Path(root), Path(run_dir), Path(banks_dir)
