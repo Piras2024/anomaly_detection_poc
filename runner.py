@@ -6,8 +6,9 @@ split rows -> memory bank (cached) -> score the val/test/gray row sets through
 the scoring seam -> per-run artifacts. Study constants live in `PocConfig`;
 experiment parameters come in fully specified via the design (no presets, no
 defaults: an empty design runs nothing); nothing is read from notebook globals.
-The coreset size + epoch cap of the sequential fit are study constants, not
-design keys: sweep them by passing modified PocConfigs. Tiled experiments fail
+The coreset size + epoch cap of the sequential fit and the augmentation
+policy + seed + gray split are study constants, not design keys: sweep them
+by passing modified PocConfigs. Tiled experiments fail
 loudly (not implemented: the tiled builder was retired with the FPS coreset)
 before any run dir exists.
 
@@ -65,6 +66,9 @@ class PocConfig:
     fpr_target: float = 0.02       # go/no-go: FPR <= 2% on validation-good
     coreset_size: int = 4096       # absolute bank size (dense |M|^2 fp32 distance matrix)
     coreset_epochs: int = 5        # epoch cap (early stop on a zero-replacement epoch)
+    augmentation: str = "none"     # fit-time view policy: none | geo | geo_photo
+    aug_seed: int = 0              # seed the fit-time views derive from (unused when none)
+    gray_split: str = "none"       # gray-zone split feeding training: none | tag
     val_fraction: float = 0.2      # 80% good -> memory bank, 20% -> validation-good
     crop_margin_px: int = 220      # Lever 0 margin: jitter + defect radius at piece border
     crop_mode: str = "auto"        # auto | fixed | content
@@ -78,6 +82,10 @@ class PocConfig:
     contact_sheet_n: int = 50      # heatmap contact sheet size (study: ~50 sampled scraps)
 
 
+AUGMENTATIONS = ("none", "geo", "geo_photo")
+GRAY_SPLITS = ("none", "tag")
+
+
 def check_fit_support(name, cfg):
     """Fail loudly before any fitting work when no builder can serve this
     experiment: the tiled fit loop was retired with the FPS coreset it fed,
@@ -86,6 +94,18 @@ def check_fit_support(name, cfg):
         raise NotImplementedError(
             f"{name}: tiled experiments have no fit path — the tiled builder was "
             "retired with the FPS coreset; use a global (non-tiling) entry")
+
+
+def check_study_values(poc):
+    """Fail loudly on unknown study-level augmentation/gray-split policies
+    before any fitting work (the old mode-check style: name the value, list
+    the allowed ones)."""
+    if poc.augmentation not in AUGMENTATIONS:
+        raise ValueError(f"unknown augmentation {poc.augmentation!r} "
+                         f"(allowed: {list(AUGMENTATIONS)})")
+    if poc.gray_split not in GRAY_SPLITS:
+        raise ValueError(f"unknown gray_split {poc.gray_split!r} "
+                         f"(allowed: {list(GRAY_SPLITS)})")
 
 
 def find_root():
@@ -191,6 +211,7 @@ def run_design(design, condition, manifest, crop_rects, root, banks_dir,
         print("no experiments in design")
         return {}
     poc = poc or PocConfig()
+    check_study_values(poc)
     for name, cfg in runs:
         check_fit_support(name, cfg)
     runs_dir = Path(runs_dir) if runs_dir else Path(root) / "poc_output" / "runs"
@@ -214,6 +235,7 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
     """
     poc = poc or PocConfig()
     check_fit_support(name, cfg)
+    check_study_values(poc)
     keep_maps = poc.contact_sheet_n if keep_maps is None else keep_maps
     root, run_dir, banks_dir = Path(root), Path(run_dir), Path(banks_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -243,7 +265,8 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
         poc.backbone, list(cfg["layers"]), False, rotation=bool(cfg["rotation"]),
         input_size=cfg["input_size"], crop_mode=poc.crop_mode,
         crop_margin_px=poc.crop_margin_px, crop_side=crop_side,
-        coreset_size=poc.coreset_size, coreset_epochs=poc.coreset_epochs)
+        coreset_size=poc.coreset_size, coreset_epochs=poc.coreset_epochs,
+        augmentation=poc.augmentation, aug_seed=poc.aug_seed, gray_split=poc.gray_split)
     bp = bank_path(banks_dir, condition, name, train_rows.rel_path.tolist(), recipe)
     with open(run_dir / "config.json", "w") as f:
         json.dump({"condition": condition, "cfg_name": name, "config": cfg, "poc": asdict(poc),
