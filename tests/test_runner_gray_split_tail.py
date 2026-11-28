@@ -14,17 +14,19 @@ diagnostic-only metrics section, and the ammaccatura exclusion surfaces as a
 data-QA finding with count and identities in run log + summary. gray_split=
 "none" keeps today's artifacts: same scores.csv columns, the whole gray
 bucket scored, no gray-split sections."""
+import contextlib
+import io
 import json
 import tempfile
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from seam_testkit import BlockMeanExtractor
-from test_runner_artifacts import GLOBAL_CFG, run_once
+from seam_testkit import BlockMeanExtractor, write_lr_png
+from test_runner_artifacts import GLOBAL_CFG, SCORE_COLUMNS, build_manifest, run_once
 
 import runner
-from evaluation import summary_table, tail_metrics
+from evaluation import evaluate_run, summary_table, tail_metrics
 from patchcore import load_bank
 from scoring import score_rows
 
@@ -32,6 +34,86 @@ try:
     from pytest import raises
 except ModuleNotFoundError:
     from mini_pytest import raises
+
+FAKE = "fake_block_mean"
+TAIL_KEYS = ("train_good_p95", "train_good_p99", "train_good_max",
+             "val_good_p95", "val_good_p99", "val_good_max")
+
+# Gray bucket with every verdict class under realistic write-side filenames:
+# acceptable (buono) joins training, doubtful (sporco) and the untagged row
+# hold out, the ammaccatura row (defect column + tagged-in-good qa flag) is
+# the data-QA find that joins neither side.
+STEM = "ADRC_AUTO_TrayAR230524155335_Pos7_Area1_ResOK_Scc1_20230524155335"
+
+
+def gray_rel(tag=None):
+    return f"{STEM}_{tag}.png" if tag else f"{STEM}.png"
+
+
+ACCEPTABLE, DOUBTFUL, UNTAGGED, AMMACCATURA = (gray_rel("buono"), gray_rel("sporco"),
+                                               gray_rel(), gray_rel("ammaccatura"))
+
+GRAY_ENTRIES = [
+    dict(rel_path=ACCEPTABLE, subset="borderline", split="gray", defect="none",
+         qa_flags="gray_tag"),
+    dict(rel_path=DOUBTFUL, subset="borderline", split="gray", defect="none",
+         qa_flags="gray_tag"),
+    dict(rel_path=UNTAGGED, subset="borderline", split="gray", defect="none", qa_flags=""),
+    dict(rel_path=AMMACCATURA, subset="borderline", split="gray", defect="ammaccatura",
+         qa_flags="defect_tagged_in_good"),
+]
+BASE_PNGS = [("train_a.png", (0, 0)), ("train_b.png", (255, 255)),
+             ("val_a.png", (10, 200)), ("val_b.png", (30, 180)),
+             ("scrap_a.png", (0, 255)), ("scrap_b.png", (255, 0))]
+
+
+def run_gray_once(tmp, run_name, poc=None, gray_entries=GRAY_ENTRIES):
+    """One full runner.run() on the run_once world (2 train-good, 2 val-good,
+    2 test-scrap) plus a gray bucket carrying every verdict class; returns the
+    run_once tuple."""
+    root = Path(tmp)
+    for rel, (left, right) in BASE_PNGS:
+        write_lr_png(root / rel, left=left, right=right)
+    for entry in gray_entries:
+        write_lr_png(root / entry["rel_path"])
+    entries = [dict(rel_path=rel, subset=sub, split=split, defect=defect)
+               for rel, sub, split, defect in [
+                   ("train_a.png", "good", "train", "none"),
+                   ("train_b.png", "good", "train", "none"),
+                   ("val_a.png", "good", "val", "none"),
+                   ("val_b.png", "good", "val", "none"),
+                   ("scrap_a.png", "scrap", "test", "foro"),
+                   ("scrap_b.png", "scrap", "test", "foro")]] + list(gray_entries)
+    manifest = build_manifest(entries)
+    banks, run_dir = root / "banks", root / run_name
+    old = runner.PatchFeatureExtractor
+    runner.PatchFeatureExtractor = BlockMeanExtractor
+    try:
+        runner.run("forate", run_name, GLOBAL_CFG, manifest, {}, root=root,
+                   run_dir=run_dir, banks_dir=banks,
+                   poc=poc or runner.PocConfig(backbone=FAKE), keep_maps=10)
+    finally:
+        runner.PatchFeatureExtractor = old
+    return root, manifest, banks, run_dir
+
+
+def test_tag_split_trains_on_the_acceptable_gray_rows_and_only_those():
+    study = runner.PocConfig(backbone=FAKE, gray_split="tag")
+    with tempfile.TemporaryDirectory() as d:
+        _, _, banks, run_dir = run_gray_once(d, "tagrun", poc=study)
+        cfg_json = saved_config(run_dir)
+        baseline_train = ["train_a.png", "train_b.png"]
+        grown = baseline_train + [ACCEPTABLE]
+        # the bank cache key pins the exact training row set (runner hashes the
+        # sorted rel_paths of the rows its fit loader consumed)
+        assert cfg_json["bank"] == runner.bank_path(
+            banks, "forate", "tagrun", grown, cfg_json["recipe"]).name
+        assert cfg_json["bank"] != runner.bank_path(
+            banks, "forate", "tagrun", baseline_train, cfg_json["recipe"]).name
+        assert cfg_json["bank"] != runner.bank_path(
+            banks, "forate", "tagrun", baseline_train + [ACCEPTABLE, DOUBTFUL],
+            cfg_json["recipe"]).name
+        assert (banks / cfg_json["bank"]).exists()
 
 FAKE = "fake_block_mean"
 TAIL_KEYS = ("train_good_p95", "train_good_p99", "train_good_max",

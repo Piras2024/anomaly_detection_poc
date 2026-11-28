@@ -41,6 +41,7 @@ def build_manifest(entries):
         "frame_clipped": [False] * len(entries),
         "rot_ok": [False] * len(entries),
         "defect": [e["defect"] for e in entries],
+        "qa_flags": [e.get("qa_flags", "") for e in entries],
         "rel_path": [e["rel_path"] for e in entries],
         "crop_x": nan, "crop_y": nan, "crop_w": nan,
         "bbox_x": nan, "bbox_y": nan, "bbox_d": nan,
