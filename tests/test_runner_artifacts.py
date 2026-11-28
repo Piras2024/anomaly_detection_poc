@@ -127,3 +127,14 @@ def test_run_global_artifacts_match_the_scoring_seam():
     with tempfile.TemporaryDirectory() as d:
         root, manifest, banks, run_dir = run_once(d, "global", GLOBAL_CFG)
         assert_artifacts_match_seam(run_dir, banks, root, manifest, GLOBAL_CFG)
+
+
+def test_every_run_saves_the_good_vs_scrap_distribution_figure():
+    # one PNG per run dir, built from the already-scored records (no extra
+    # forwards): the good-vs-scrap panel the notebooks plot by hand, with the
+    # operating threshold drawn by plots.score_distributions itself
+    with tempfile.TemporaryDirectory() as d:
+        root, manifest, banks, run_dir = run_once(d, "global", GLOBAL_CFG)
+        png = run_dir / "score_distributions.png"
+        assert png.exists()
+        assert png.stat().st_size > 0

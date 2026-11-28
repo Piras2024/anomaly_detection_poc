@@ -122,13 +122,15 @@ def test_p99_entry_is_gone():
     assert not any(item[1].score_pool == "p99" for item in night_run.PLAN)
 
 
-def test_g_block_sits_after_e_and_before_f():
+def test_g_block_sits_after_e_and_is_the_last_static_block():
+    # i lunghi (blocco F, B seq16k) sono ritirati: G, solo rescoring, chiude
+    # il piano statico
     blocks = [night_run.block_of(item[0]) for item in night_run.PLAN]
     last_e = max(i for i, b in enumerate(blocks) if b == "E")
     first_g, last_g = blocks.index("G"), len(blocks) - 1 - blocks[::-1].index("G")
-    first_f = blocks.index("F")
     assert last_e < first_g
-    assert last_g < first_f
+    assert last_g == len(blocks) - 1
+    assert "F" not in blocks
 
 
 def test_import_is_side_effect_free():

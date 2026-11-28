@@ -139,8 +139,9 @@ def test_select_plan_h_block_needs_the_condition():
 def test_select_plan_whole_plan_appends_the_condition_arms():
     for cond in ("forate", "non_forate"):
         assert (night_run.select_plan(night_run.PLAN, None, cond)
-                == list(night_run.PLAN) + night_run.factorial_plan(cond))
-    # without a condition the whole-plan selection is unchanged
+                == list(night_run.PLAN) + night_run.factorial_plan(cond)
+                + night_run.factorial_toppct_plan(cond)
+                + night_run.factorial_9nn_plan(cond))
     assert night_run.select_plan(night_run.PLAN, None) == list(night_run.PLAN)
 
 
@@ -248,11 +249,20 @@ def test_format_flip_without_winner_reports_unchanged_defaults():
     assert "unchanged" in line
 
 
-def write_run(runs_dir, stamp, condition, config, metrics_dict):
+def write_run(runs_dir, stamp, condition, config, metrics_dict, score_pool=None,
+              patch_num_neighbors=None):
     d = Path(runs_dir) / f"{stamp}_{condition}_{config}"
     d.mkdir(parents=True)
     with open(d / "metrics.json", "w") as f:
         json.dump(metrics_dict, f)
+    poc = {}
+    if score_pool is not None:
+        poc["score_pool"] = score_pool
+    if patch_num_neighbors is not None:
+        poc["patch_num_neighbors"] = patch_num_neighbors
+    if poc:
+        with open(d / "config.json", "w") as f:
+            json.dump({"poc": poc}, f)
 
 
 def test_run_metrics_reads_the_newest_run_dir():
@@ -294,3 +304,163 @@ def test_condition_verdict_from_runs_names_the_stale_run_its_keys_and_the_remedy
             assert "re-run" in msg                   # the remedy
         else:
             raise AssertionError("a stale control's missing tail keys must be surfaced loudly")
+
+
+def test_factorial_toppct_block_rescores_the_arms_and_the_control():
+    # the toppct view of the matrix mirrors the G precedent: same design names
+    # as the H arms (same recipe -> cached bank, only the rescoring is paid)
+    # plus one rescoring entry for the reused twin control, so arm and control
+    # stay comparable under the toppct pool
+    entries = night_run.factorial_toppct_plan("forate")
+    assert [night_run.block_of(label) for label, _, _ in entries] == ["I"] * 6
+    assert [label for label, _, _ in entries][:5] == [
+        "I geo toppct", "I geo_photo toppct", "I gray none toppct",
+        "I gray geo toppct", "I gray geo_photo toppct"]
+    assert entries[5][0] == "I control toppct"
+    h_names = [d["name"] for _, _, ds in night_run.factorial_plan("forate") for d in ds]
+    i_names = [d["name"] for _, _, ds in entries for d in ds]
+    assert i_names[:5] == h_names
+    assert i_names[5] == night_run.TWIN["forate"]["name"]
+
+
+def test_factorial_toppct_arms_keep_the_arm_policies_and_frozen_knobs():
+    arms = night_run.factorial_plan("forate")
+    resc = night_run.factorial_toppct_plan("forate")
+    for (_, hpoc, hdesign), (_, ipoc, idesign) in zip(arms, resc):
+        assert (ipoc.augmentation, ipoc.aug_seed, ipoc.gray_split) == (
+            hpoc.augmentation, hpoc.aug_seed, hpoc.gray_split)
+        assert idesign == hdesign
+        assert ipoc.coreset_size == hpoc.coreset_size == 8192
+        assert ipoc.coreset_epochs == hpoc.coreset_epochs == 5
+        assert ipoc.score_pool == "toppct" and hpoc.score_pool == "max"
+
+
+def test_select_plan_toppct_block_needs_the_condition():
+    assert (night_run.select_plan(night_run.PLAN, "I", "forate")
+            == night_run.factorial_toppct_plan("forate"))
+    try:
+        night_run.select_plan(night_run.PLAN, "I")
+    except SystemExit as err:
+        assert "forate:I" in str(err)
+    else:
+        raise AssertionError("the toppct factorial block must demand a condition")
+
+
+def test_run_metrics_filters_by_score_pool():
+    with tempfile.TemporaryDirectory() as d:
+        write_run(d, "20260101_000001", "forate", "c6geo", {"auroc": 0.9}, score_pool="max")
+        write_run(d, "20260102_000002", "forate", "c6geo", {"auroc": 0.8}, score_pool="toppct")
+        assert night_run.run_metrics("forate", "c6geo", d)["auroc"] == 0.9
+        assert night_run.run_metrics("forate", "c6geo", d, score_pool="toppct")["auroc"] == 0.8
+        # a later toppct rescoring run must never shadow the max-pool verdict
+        write_run(d, "20260103_000003", "forate", "c6geo", {"auroc": 0.7}, score_pool="toppct")
+        assert night_run.run_metrics("forate", "c6geo", d)["auroc"] == 0.9
+
+
+def test_run_metrics_treats_a_missing_config_as_the_study_default_pool():
+    with tempfile.TemporaryDirectory() as d:
+        write_run(d, "20260101_000001", "forate", "c6geo", {"auroc": 0.9})  # no config.json
+        assert night_run.run_metrics("forate", "c6geo", d)["auroc"] == 0.9
+        try:
+            night_run.run_metrics("forate", "c6geo", d, score_pool="toppct")
+        except ValueError as err:
+            assert "c6geo" in str(err)
+        else:
+            raise AssertionError("a pool with no run dirs must raise loudly")
+
+
+def test_condition_verdict_from_runs_stays_on_max_when_toppct_rescoring_arrives():
+    with tempfile.TemporaryDirectory() as d:
+        m = pair_metrics()
+        for config, metrics_dict in m.items():
+            write_run(d, "20260101_000001", "forate", config, metrics_dict, score_pool="max")
+        for config, metrics_dict in m.items():
+            write_run(d, "20260102_000002", "forate", config, metrics_dict, score_pool="toppct")
+        v = night_run.condition_verdict_from_runs("forate", d)
+        assert v == night_run.condition_verdict("forate", m)
+        assert v["winner"] == "H geo"
+        assert night_run.condition_verdict_from_runs("forate", d, score_pool="toppct") == v
+
+
+def test_factorial_9nn_block_rescores_the_arms_and_the_control():
+    # block J: the factorial under toppct + patch 9-NN (anomalib m=9), same
+    # designs as H (cached banks, rescoring only) plus the reused twin control
+    entries = night_run.factorial_9nn_plan("forate")
+    assert [night_run.block_of(label) for label, _, _ in entries] == ["J"] * 6
+    assert [label for label, _, _ in entries][:5] == [
+        "J geo toppct+9nn", "J geo_photo toppct+9nn", "J gray none toppct+9nn",
+        "J gray geo toppct+9nn", "J gray geo_photo toppct+9nn"]
+    assert entries[5][0] == "J control toppct+9nn"
+    h_names = [d["name"] for _, _, ds in night_run.factorial_plan("forate") for d in ds]
+    j_names = [d["name"] for _, _, ds in entries for d in ds]
+    assert j_names[:5] == h_names
+    assert j_names[5] == night_run.TWIN["forate"]["name"]
+    for _, poc, _ in entries:
+        assert poc.score_pool == "toppct" and poc.patch_num_neighbors == 9
+
+
+def test_factorial_9nn_arms_keep_the_arm_policies():
+    arms = night_run.factorial_plan("forate")
+    resc = night_run.factorial_9nn_plan("forate")
+    for (_, hpoc, hdesign), (_, jpoc, jdesign) in zip(arms, resc):
+        assert (jpoc.augmentation, jpoc.aug_seed, jpoc.gray_split) == (
+            hpoc.augmentation, hpoc.aug_seed, hpoc.gray_split)
+        assert jdesign == hdesign
+        assert jpoc.coreset_size == hpoc.coreset_size == 8192
+
+
+def test_select_plan_9nn_block_needs_the_condition():
+    assert (night_run.select_plan(night_run.PLAN, "J", "forate")
+            == night_run.factorial_9nn_plan("forate"))
+    try:
+        night_run.select_plan(night_run.PLAN, "J")
+    except SystemExit as err:
+        assert "forate:J" in str(err)
+    else:
+        raise AssertionError("the 9nn factorial block must demand a condition")
+
+
+def test_select_plan_whole_plan_appends_h_then_the_rescoring_views():
+    # explicit block-ordering pin for the whole plan: the static blocks, then
+    # the factorial H, then the toppct view I, then the 9nn view J
+    got = night_run.select_plan(night_run.PLAN, None, "forate")
+    blocks = [night_run.block_of(label) for label, _, _ in got]
+    static = [b for b in blocks if b not in ("H", "I", "J")]
+    assert blocks == static + ["H"] * 5 + ["I"] * 6 + ["J"] * 6
+
+
+def test_run_metrics_filters_by_patch_num_neighbors():
+    with tempfile.TemporaryDirectory() as d:
+        write_run(d, "20260101_000001", "forate", "c6geo", {"auroc": 0.9}, score_pool="toppct")
+        write_run(d, "20260102_000002", "forate", "c6geo", {"auroc": 0.8}, score_pool="toppct",
+                  patch_num_neighbors=9)
+        # the later 9nn rescoring shares the toppct pool: only the k-NN count
+        # separates them, and each view reads its own run
+        assert night_run.run_metrics("forate", "c6geo", d,
+                                     score_pool="toppct")["auroc"] == 0.9
+        assert night_run.run_metrics("forate", "c6geo", d, score_pool="toppct",
+                                     patch_num_neighbors=9)["auroc"] == 0.8
+        # the study view (max) has no runs here: loud, never a silent pick
+        try:
+            night_run.run_metrics("forate", "c6geo", d)
+        except ValueError as err:
+            assert "c6geo" in str(err)
+        else:
+            raise AssertionError("the max view must not fall back to a toppct run")
+
+
+def test_condition_verdict_from_runs_toppct_stays_at_one_nn():
+    # the I block's informational verdict must never be shadowed by the J
+    # rescoring runs sharing its pool: the view pins both scoring knobs
+    with tempfile.TemporaryDirectory() as d:
+        m = pair_metrics()
+        for config, metrics_dict in m.items():
+            write_run(d, "20260101_000001", "forate", config, metrics_dict, score_pool="toppct")
+        for config, metrics_dict in m.items():
+            write_run(d, "20260102_000002", "forate", config, metrics_dict,
+                      score_pool="toppct", patch_num_neighbors=9)
+        v = night_run.condition_verdict_from_runs("forate", d, score_pool="toppct")
+        assert v == night_run.condition_verdict("forate", m)
+        v9 = night_run.condition_verdict_from_runs("forate", d, score_pool="toppct",
+                                                   patch_num_neighbors=9)
+        assert v9 == v

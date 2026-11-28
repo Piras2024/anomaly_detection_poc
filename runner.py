@@ -48,6 +48,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import matplotlib.pyplot as plt
 
 from evaluation import (
     TRAIN_GOOD_TAILS,
@@ -59,6 +60,7 @@ from evaluation import (
 )
 import framing
 import intake
+import plots
 from patchcore import (
     DEVICE,
     MemoryBank,
@@ -364,6 +366,17 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
                              "latency_ms": r["latency_ms"]})
     res = pd.DataFrame(out_rows)
     res.to_csv(run_dir / "scores.csv", index=False)
+
+    # Per-run score-distribution figure (validation-good vs scrap, dashed
+    # operating threshold): the panel the notebooks plot by hand, saved as a
+    # run artifact. Built from the already-scored records — zero extra
+    # forwards; the gray bucket is neither pool, so it never distorts the
+    # panel. Rescoring runs get their own PNG at their own pool (the night's
+    # I/J blocks share config names but not run dirs).
+    fig = plots.score_distributions([(f"{condition}/{name}", res)],
+                                    fpr_target=poc.fpr_target)
+    fig.savefig(run_dir / "score_distributions.png", dpi=120, bbox_inches="tight")
+    plt.close(fig)
 
     # Good-score tails (spec "Tail metrics"): train-good scored post-fit
     # through the same seam (one extra pass over the train set — accepted

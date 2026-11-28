@@ -266,16 +266,22 @@ def merged_go_no_go(res, merged_threshold, baselines, auroc_tol=0.02):
             "verdict": "GO" if not_worse and success_ok else "NO-GO"}
 
 
-def latest_run_dir(runs_dir, condition, config):
+def latest_run_dir(runs_dir, condition, config, score_pool=None, patch_num_neighbors=None):
     """Newest run dir under runs_dir for one (condition, config) pair,
     anchored: run dirs are named {stamp}_{condition}_{config}
     (runner.new_run_dir, stamp YYYYMMDD_HHMMSS), so the leading stamp is
     stripped and the remainder must equal {condition}_{config} exactly, to the
     end of the name — a later-stamped non_forate_c6 dir can never be picked
     when the forate c6 baseline is asked for, and config names keep their
-    underscores (c4notiled_nonforate). Returns the max-stamp match; files,
-    non-run dirs and nothing matching at all raise loudly instead of silently
-    picking a wrong run. Read-only."""
+    underscores (c4notiled_nonforate). With score_pool / patch_num_neighbors
+    set, only run dirs whose config.json records those poc scoring knobs
+    match — a later rescoring run of the same config under a different pool
+    or patch-kNN count (the night's toppct / toppct+9nn blocks share the
+    judged config names) can never shadow the judged run; a run dir without
+    a config.json, without the keys, or unreadable counts as the study
+    defaults ("max" pool, 1-NN patch score). Returns the max-stamp match;
+    files, non-run dirs and nothing matching at all raise loudly instead of
+    silently picking a wrong run. Read-only."""
     wanted = f"{condition}_{config}"
     matches = []
     for p in Path(runs_dir).iterdir():
@@ -284,9 +290,33 @@ def latest_run_dir(runs_dir, condition, config):
                 and len(stamp_time) == 6 and stamp_time.isdigit()
                 and rest == wanted):
             matches.append(p)
+    if score_pool is not None or patch_num_neighbors is not None:
+        scoring = {p: run_scoring_knobs(p) for p in matches}
+        if score_pool is not None:
+            matches = [p for p in matches if scoring[p]["score_pool"] == score_pool]
+        if patch_num_neighbors is not None:
+            matches = [p for p in matches
+                       if scoring[p]["patch_num_neighbors"] == patch_num_neighbors]
     if not matches:
         raise ValueError(f"no run dir for {condition}/{config} under {runs_dir}")
     return max(matches, key=lambda p: p.name)
+
+
+def run_scoring_knobs(run_dir):
+    """The poc scoring knobs a run dir was scored with, from its config.json —
+    the study defaults ("max" pool, 1-NN patch score) whenever the file is
+    absent, unreadable, or lacks the keys (every runner-written run dir
+    carries them)."""
+    knobs = {"score_pool": "max", "patch_num_neighbors": 1}
+    try:
+        with open(Path(run_dir) / "config.json") as f:
+            poc = json.load(f).get("poc", {})
+        for key in knobs:
+            if key in poc:
+                knobs[key] = poc[key]
+    except (OSError, ValueError):
+        pass
+    return knobs
 
 
 def summary_table(runs_dir):
