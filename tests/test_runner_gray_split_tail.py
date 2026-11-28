@@ -54,13 +54,14 @@ ACCEPTABLE, DOUBTFUL, UNTAGGED, AMMACCATURA = (gray_rel("buono"), gray_rel("spor
                                                gray_rel(), gray_rel("ammaccatura"))
 
 GRAY_ENTRIES = [
-    dict(rel_path=ACCEPTABLE, subset="borderline", split="gray", defect="none",
-         qa_flags="gray_tag"),
-    dict(rel_path=DOUBTFUL, subset="borderline", split="gray", defect="none",
-         qa_flags="gray_tag"),
-    dict(rel_path=UNTAGGED, subset="borderline", split="gray", defect="none", qa_flags=""),
-    dict(rel_path=AMMACCATURA, subset="borderline", split="gray", defect="ammaccatura",
-         qa_flags="defect_tagged_in_good"),
+    {"rel_path": ACCEPTABLE, "subset": "borderline", "split": "gray",
+     "defect": "none", "qa_flags": "gray_tag"},
+    {"rel_path": DOUBTFUL, "subset": "borderline", "split": "gray",
+     "defect": "none", "qa_flags": "gray_tag"},
+    {"rel_path": UNTAGGED, "subset": "borderline", "split": "gray",
+     "defect": "none", "qa_flags": ""},
+    {"rel_path": AMMACCATURA, "subset": "borderline", "split": "gray",
+     "defect": "ammaccatura", "qa_flags": "defect_tagged_in_good"},
 ]
 BASE_PNGS = [("train_a.png", (0, 0)), ("train_b.png", (255, 255)),
              ("val_a.png", (10, 200)), ("val_b.png", (30, 180)),
@@ -76,7 +77,7 @@ def run_gray_once(tmp, run_name, poc=None, gray_entries=GRAY_ENTRIES):
         write_lr_png(root / rel, left=left, right=right)
     for entry in gray_entries:
         write_lr_png(root / entry["rel_path"])
-    entries = [dict(rel_path=rel, subset=sub, split=split, defect=defect)
+    entries = [{"rel_path": rel, "subset": sub, "split": split, "defect": defect}
                for rel, sub, split, defect in [
                    ("train_a.png", "good", "train", "none"),
                    ("train_b.png", "good", "train", "none"),
@@ -112,11 +113,14 @@ def test_holdout_is_scored_in_its_own_section_and_out_of_go_no_go():
         assert section["n"] == 2
         assert {k: section[k] for k in ("p95", "p99", "max")} == tail_of(holdout.score)
 
-        # diagnostic-only: the go/no-go metrics are exactly the val/test-only
-        # arithmetic — the holdout rows contribute nothing
+        # diagnostic-only: every go/no-go and score metric is exactly the
+        # val/test-only arithmetic — the holdout rows contribute nothing
+        # (latency_ms aggregates are over all scored rows; the latency rule
+        # itself is untouched)
         metrics = saved_metrics(run_dir)
-        without_gray = evaluate_run(res[res.bucket != "gray"], 0.02)
-        assert {k: metrics[k] for k in without_gray} == without_gray
+        gated = {k: v for k, v in evaluate_run(res[res.bucket != "gray"], 0.02).items()
+                 if not k.endswith("_ms")}
+        assert {k: metrics[k] for k in gated} == gated
 
 
 def test_tag_split_trains_on_the_acceptable_gray_rows_and_only_those():
@@ -193,3 +197,42 @@ def test_tail_columns_flow_into_the_cross_run_summary_table():
         root, _, _, _ = run_once(d, "global", GLOBAL_CFG)
         df = summary_table(root)
         assert all(k in df.columns for k in TAIL_KEYS)
+
+
+def test_ammaccatura_exclusion_surfaced_in_run_log_and_summary():
+    study = runner.PocConfig(backbone=FAKE, gray_split="tag")
+    with tempfile.TemporaryDirectory() as d:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            _, _, _, run_dir = run_gray_once(d, "tagrun", poc=study)
+        log = buf.getvalue()
+        finding = saved_metrics(run_dir)["gray_excluded"]
+        assert finding == {"n": 1, "defects": ["ammaccatura"], "paths": [AMMACCATURA]}
+        assert "data-QA finding" in log
+        assert "ammaccatura" in log and AMMACCATURA in log
+
+
+def test_gray_split_none_keeps_todays_artifacts():
+    with tempfile.TemporaryDirectory() as d:
+        _, _, _, run_dir = run_gray_once(d, "nonerun")
+        res = pd.read_csv(run_dir / "scores.csv")
+        assert list(res.columns) == SCORE_COLUMNS
+        gray = res[res.bucket == "gray"]
+        assert sorted(gray.rel_path) == sorted([ACCEPTABLE, DOUBTFUL, UNTAGGED, AMMACCATURA])
+        metrics = saved_metrics(run_dir)
+        assert "gray_holdout" not in metrics and "gray_excluded" not in metrics
+        assert set(metrics) == {"condition", "config", "threshold", "fpr", "auroc",
+                                "f1_max", "median_ms", "p95_ms", "recall_foro", *TAIL_KEYS}
+
+
+def test_tag_split_with_empty_holdout_reports_an_empty_section():
+    study = runner.PocConfig(backbone=FAKE, gray_split="tag")
+    with tempfile.TemporaryDirectory() as d:
+        _, _, _, run_dir = run_gray_once(
+            d, "tagrun", poc=study, gray_entries=GRAY_ENTRIES[:1] + GRAY_ENTRIES[3:])
+        res = pd.read_csv(run_dir / "scores.csv")
+        assert set(res.bucket) == {"val", "test"}
+        metrics = saved_metrics(run_dir)
+        assert metrics["gray_holdout"] == {"n": 0, "p95": None, "p99": None, "max": None}
+        assert metrics["gray_excluded"]["n"] == 1
+        assert metrics["gray_excluded"]["paths"] == [AMMACCATURA]
