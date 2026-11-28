@@ -332,3 +332,27 @@ def gray_zone_report(res, fpr_target=0.02, threshold=None):
     flagged = gray[gray.score >= thr]
     return {"total": len(gray), "flagged": len(flagged), "threshold": thr,
             "paths": [Path(p).name for p in flagged.rel_path]}
+
+
+def gray_contamination(arm, control):
+    """Read-at-a-glance contamination verdict for a gray-split arm's held-out
+    gray scores versus its control bank (spec story 23): held-out gray scores
+    RISING versus the control mean the bank learned gray-zone appearance it
+    should not have. arm/control are the two runs' gray_holdout summary
+    sections (n + p95/p99/max, as written under gray_split="tag"); the p99
+    and max tails are compared, a metric flagged rising when the arm's value
+    exceeds the control's, and the overall verdict is RISING when either
+    tail rises — a contamination signal is surfaced, not buried. Diagnostic
+    only: never an acceptance criterion, never inside go/no-go. Missing or
+    unscored sections raise loudly: the control of a gray-split arm must have
+    scored the same holdout in-run (a gray_split="none" run scores its gray
+    bucket into scores.csv only — no section to compare against)."""
+    for side, section in (("arm", arm), ("control", control)):
+        if not section or section.get("p99") is None or section.get("max") is None:
+            raise ValueError(f"no gray_holdout scores on the {side} run: a contamination "
+                             "comparison needs both runs' held-out gray sections")
+    p99_rising = arm["p99"] > control["p99"]
+    max_rising = arm["max"] > control["max"]
+    return {"p99": {"arm": arm["p99"], "control": control["p99"], "rising": p99_rising},
+            "max": {"arm": arm["max"], "control": control["max"], "rising": max_rising},
+            "verdict": "RISING" if (p99_rising or max_rising) else "FLAT"}
