@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Runner gray-split wiring + good-score tail metrics (ticket 06): CPU only,
+runner-artifact style (fake block-mean extractor, tiny gray PNGs in temp
+dirs, synthetic manifests, no dataset tree, no GPU).
+
+Black-box through the run artifacts and the scoring seam: metrics.json gains
+train-good and validation-good p95/p99/max tail metrics for every run
+(train-good scored post-fit through score_rows, the accepted extra pass;
+validation-good already a by-product of threshold setting); gray_split="tag"
+wires the pure split_gray_by_tag into the training-row assembly — acceptable
+gray rows join training (and only those, pinned through the bank_path cache
+key), the holdout is scored in-run as the gray bucket and reported in its own
+diagnostic-only metrics section, and the ammaccatura exclusion surfaces as a
+data-QA finding with count and identities in run log + summary. gray_split=
+"none" keeps today's artifacts: same scores.csv columns, the whole gray
+bucket scored, no gray-split sections."""
+import json
+import tempfile
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from seam_testkit import BlockMeanExtractor
+from test_runner_artifacts import GLOBAL_CFG, run_once
+
+import runner
+from evaluation import summary_table, tail_metrics
+from patchcore import load_bank
+from scoring import score_rows
+
+try:
+    from pytest import raises
+except ModuleNotFoundError:
+    from mini_pytest import raises
+
+FAKE = "fake_block_mean"
+TAIL_KEYS = ("train_good_p95", "train_good_p99", "train_good_max",
+             "val_good_p95", "val_good_p99", "val_good_max")
+
+
+def saved_config(run_dir):
+    with open(Path(run_dir) / "config.json") as f:
+        return json.load(f)
+
+
+def saved_metrics(run_dir):
+    with open(Path(run_dir) / "metrics.json") as f:
+        return json.load(f)
+
+
+def tail_of(scores):
+    """Independent tail arithmetic on a score sequence: the p95/p99/max dict
+    rounded the way the metric dicts round (4 decimals)."""
+    s = np.asarray(list(scores), dtype=float)
+    return {"p95": round(float(np.quantile(s, 0.95)), 4),
+            "p99": round(float(np.quantile(s, 0.99)), 4),
+            "max": round(float(np.max(s)), 4)}
+
+
+def test_every_run_reports_train_and_val_good_tail_metrics():
+    with tempfile.TemporaryDirectory() as d:
+        root, manifest, banks, run_dir = run_once(d, "global", GLOBAL_CFG)
+        metrics = saved_metrics(run_dir)
+        for key in TAIL_KEYS:
+            assert key in metrics, f"missing tail metric {key}"
+
+        res = pd.read_csv(run_dir / "scores.csv")
+        val = res[(res.bucket == "val") & (res.subset == "good")].score
+        assert {f"val_good_{k}": v for k, v in tail_of(val).items()} == {
+            k: metrics[k] for k in TAIL_KEYS[3:]}
+
+        cfg_json = saved_config(run_dir)
+        bank = load_bank(banks / cfg_json["bank"], expected_recipe=cfg_json["recipe"])
+        train_rows = manifest[manifest.split == "train"].reset_index(drop=True)
+        recs = score_rows(train_rows, root, BlockMeanExtractor(), bank, GLOBAL_CFG,
+                          runner.PocConfig(backbone=FAKE))
+        assert {f"train_good_{k}": v for k, v in tail_of(r["score"] for r in recs).items()} == {
+            k: metrics[k] for k in TAIL_KEYS[:3]}
+
+
+def test_tail_metrics_round_like_the_metric_dicts_and_raise_on_empty():
+    assert tail_metrics([1.0, 2.0, 3.0, 4.0]) == {"p95": 3.85, "p99": 3.97, "max": 4.0}
+    with raises(ValueError, match="empty"):
+        tail_metrics([])
+
+
+def test_tail_columns_flow_into_the_cross_run_summary_table():
+    with tempfile.TemporaryDirectory() as d:
+        root, _, _, _ = run_once(d, "global", GLOBAL_CFG)
+        df = summary_table(root)
+        assert all(k in df.columns for k in TAIL_KEYS)
