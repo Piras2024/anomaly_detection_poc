@@ -6,7 +6,9 @@ quantile (default) or rank = k-th highest score with k = floor(fpr_target ·
 n), see threshold() — and the go/no-go verdicts. Metrics per run: image
 AUROC (validation-good as negatives, scraps as positives), F1-max,
 per-defect-family recall at the threshold, empirical FPR, latency
-(median/p95 over warm scoring passes).
+(median/p95 over warm scoring passes), plus the good-score tail
+(p95/p99/max via tail_metrics — the runner composes it into metrics.json for
+train-good and validation-good).
 
 Runs live in poc_output/runs/{timestamp}_{condition}_{config}/ with
 scores.csv + metrics.json; `latest_run_dir` picks a run dir by anchored

@@ -2,8 +2,10 @@
 """Experiment runner for the PatchCore POC (POC §5 experiment matrix).
 
 One `run()` call executes a single (condition, config) experiment end to end:
-split rows -> memory bank (cached) -> score the val/test/gray row sets through
-the scoring seam -> per-run artifacts. Study constants live in `PocConfig`;
+split rows (under gray_split="tag" the acceptable gray rows join training and
+the holdout keeps the gray bucket) -> memory bank (cached) -> score the
+val/test/gray row sets through the scoring seam -> per-run artifacts. Study
+constants live in `PocConfig`;
 experiment parameters come in fully specified via the design (no presets, no
 defaults: an empty design runs nothing); nothing is read from notebook globals.
 The coreset size + epoch cap of the sequential fit and the augmentation
@@ -17,6 +19,12 @@ Artifacts (per run dir poc_output/runs/{stamp}_{condition}_{config}/):
                 (+ rotation_register stats)
   scores.csv    per-image condition/config/bucket/subset/defect/score/latency
   metrics.json  evaluate_run() output (threshold, FPR, AUROC, recall, latency)
+                + train-good/validation-good tail metrics (p95/p99/max), and
+                under gray_split="tag" the diagnostic-only "gray_holdout"
+                section (n + tail of the held-out gray scores; per-image
+                scores in scores.csv bucket=gray) and the "gray_excluded"
+                data-QA finding (count + identities of the real-defect gray
+                rows excluded from both sides)
   maps.npz(+_index.json)  deterministic sample of test anomaly maps + top val-good maps
 Banks are cached across runs in poc_output/banks/, keyed by
 bank_{condition}_{config}_{hash8}.pt where the hash covers the condition,
@@ -232,6 +240,13 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
     scores DataFrame.
 
     manifest must be the framing-augmented one (framing.ensure output).
+    Under gray_split="tag" the pure intake.split_gray_by_tag partitions the
+    gray bucket at the training-row assembly: acceptable rows join training
+    (a new bank cache key), the holdout is scored in-run and reported in its
+    own diagnostic-only metrics section (never in evaluate_run/go-no-go), and
+    the real-defect rows surface as a data-QA finding in log + summary. Every
+    run's metrics also carry train-good and validation-good p95/p99/max tail
+    metrics (train scored post-fit through the scoring seam).
     """
     poc = poc or PocConfig()
     check_fit_support(name, cfg)
