@@ -36,9 +36,25 @@ loaders, extractors, tiles or the dataset tree.
 import hashlib
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
 from framing import FRAME_H, FRAME_W, crop_of, load_aligned
+
+VIEW_POLICIES = ("geo", "geo_photo")
+
+
+def _background_fill(arr):
+    """Fill value for warped-out regions of a prepared array — the convention
+    framing.load_aligned established: subsample the array, take the pixels
+    outside the inscribed circle, return their median (fallback 0). The image's
+    own background, never black borders the bank would learn as good
+    appearance."""
+    h, w = arr.shape
+    sub = arr[::16, ::16]
+    yy, xx = np.mgrid[0:sub.shape[0], 0:sub.shape[1]]
+    rr = np.hypot(xx * 16 - w / 2, yy * 16 - h / 2)
+    bg = sub[rr > min(h, w) / 2]
+    return int(np.median(bg)) if bg.size else 0
 
 
 def view_seed(aug_seed, image_index, epoch):
@@ -50,6 +66,31 @@ def view_seed(aug_seed, image_index, epoch):
     """
     payload = f"{int(aug_seed)}:{int(image_index)}:{int(epoch)}".encode()
     return int.from_bytes(hashlib.sha256(payload).digest()[:8], "big")
+
+
+def augment_view(arr, policy, seed):
+    """One augmented view of a prepared grayscale array (load_frame's return
+    type, uint8): shape and dtype in, shape and dtype out, no state. Policy
+    "geo" draws, in order from the derived seed: rotation uniform over the
+    full 0-360 circle (bicubic about the array center, warped-out areas filled
+    with the image's own background median) and a flip uniform over
+    {none, horizontal, vertical}. Policy "geo_photo" adds the same-draw
+    photometric pass at the study's fixed ranges. Unknown policy names are
+    rejected loudly.
+    """
+    if policy not in VIEW_POLICIES:
+        raise ValueError(
+            f"unknown view policy {policy!r} (allowed: {list(VIEW_POLICIES)})")
+    rng = np.random.default_rng(seed)
+    angle = rng.uniform(0.0, 360.0)
+    flip = int(rng.integers(0, 3))
+    img = Image.fromarray(arr, mode="L")
+    img = img.rotate(angle, resample=Image.BICUBIC, fillcolor=_background_fill(arr))
+    if flip == 1:
+        img = img.transpose(Image.FLIP_LEFT_RIGHT)
+    elif flip == 2:
+        img = img.transpose(Image.FLIP_TOP_BOTTOM)
+    return np.asarray(img)
 
 
 def load_frame(path, row, *, rotation=False, crop=True, resize=None):

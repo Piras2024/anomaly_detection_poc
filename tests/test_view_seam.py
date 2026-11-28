@@ -9,7 +9,14 @@ black), full-circle rotation with a varying flip across seeds, bit-identical
 outputs from identical inputs and seed, the geo_photo photometric draws at
 their fixed ranges and the loud rejection of unknown policy names. No GPU,
 no loaders, no extractors, no inspection of internals."""
-from preprocessing import view_seed
+import numpy as np
+
+try:
+    from pytest import raises
+except ModuleNotFoundError:
+    from mini_pytest import raises
+
+from preprocessing import augment_view, view_seed
 
 
 def test_view_seed_is_deterministic_and_distinct():
@@ -20,3 +27,31 @@ def test_view_seed_is_deterministic_and_distinct():
     assert seeds[0] == seeds[4]
     assert len(set(seeds[:4])) == 4
     assert view_seed(8, 0, 0) != view_seed(7, 0, 0)
+
+
+def patterned_array(side=48):
+    arr = np.full((side, side), 200, dtype=np.uint8)
+    arr[20:28, 24:32] = 40
+    return arr
+
+
+def test_geo_view_preserves_shape_and_dtype():
+    arr = patterned_array()
+    for seed in (0, 1, 12345):
+        out = augment_view(arr, "geo", seed)
+        assert out.shape == arr.shape
+        assert out.dtype == arr.dtype
+
+
+def test_same_inputs_and_seed_give_bit_identical_output():
+    arr = patterned_array()
+    outs = {augment_view(arr, "geo", seed).tobytes() for seed in (5, 5, 6)}
+    assert len(outs) == 2
+
+
+def test_unknown_policy_is_rejected_by_name():
+    arr = patterned_array()
+    with raises(ValueError, match="sepia"):
+        augment_view(arr, "sepia", 0)
+    with raises(ValueError, match="none"):
+        augment_view(arr, "none", 0)
