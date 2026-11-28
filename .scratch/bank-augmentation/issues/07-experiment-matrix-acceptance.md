@@ -48,13 +48,37 @@ frozen, control pairing). Runner:
 
 **Blocked by:** 05, 06.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] 10 factorial plan entries (5 per condition) at frozen 8192×5 knobs;
+- [x] 10 factorial plan entries (5 per condition) at frozen 8192×5 knobs;
       twins reused as controls, not re-run
-- [ ] Acceptance verdict: go/no-go non-inferiority AND lower tail (p99+max on
+- [x] Acceptance verdict: go/no-go non-inferiority AND lower tail (p99+max on
       train-good and validation-good), judged per condition
-- [ ] Passing arm flips that condition's default in the study configuration
+- [x] Passing arm flips that condition's default in the study configuration
       automatically; failing arms change nothing
-- [ ] Contamination readout (arm vs control held-out gray scores); full suite
+- [x] Contamination readout (arm vs control held-out gray scores); full suite
       passes
+
+## Answer
+
+`evaluation.py`: pure `acceptance_verdict` (go/no-go gates reused + lower tail
+on p99 AND max over train-good AND validation-good via `ACCEPTANCE_TAILS`),
+`condition_winner` (first passing arm in plan order), `gray_contamination`
+(arm vs control held-out gray readout). `night_run.py`: `factorial_plan`
+builds the 5 arms per condition at frozen 8192×5 (twins reused as the
+baseline-none controls; gray arms pair against the new gray-none arm, which is
+itself judged against the twin — the factorial's training-set factor, per
+story 24); `condition_verdict`/`condition_verdict_from_runs` judge per
+condition; `flip_config` produces the winning study configuration and — after
+the review-fix pass (story 29) — `persist_flip`/`apply_flip` land it
+automatically: the winning `(augmentation, aug_seed, gray_split)` persists to
+`poc_output/study_flips.json` and is applied on top of code defaults by the
+night config assembly, logged via `format_applied_flip`; failing arms write
+nothing. Caveat documented: a reused twin whose metrics.json predates the tail
+schema surfaces loudly (names the control + the one-time re-run remedy). The
+10 real GPU runs are the researcher's launch (`forate:H` / `non_forate:H`
+select just the factorial arms). Tests: `tests/test_acceptance_verdict.py`,
+`tests/test_gray_contamination.py`, `tests/test_night_factorial.py`,
+`tests/test_night_flip.py`. Commits `9c9f34f`…`fa88cf2` on
+`ba/07-matrix-acceptance`; merged as `c3a29e0`; suite 270 passed at the branch
+tip.

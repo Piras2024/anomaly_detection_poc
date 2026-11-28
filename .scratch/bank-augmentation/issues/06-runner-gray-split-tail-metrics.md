@@ -40,12 +40,32 @@ artifacts (scores.csv columns unchanged). Runner:
 
 **Blocked by:** 02, 04.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] `gray_split="tag"` wires the pure function into training-row assembly;
+- [x] `gray_split="tag"` wires the pure function into training-row assembly;
       "none" unchanged
-- [ ] Holdout scored in-run via the scoring seam; diagnostic-only (excluded
+- [x] Holdout scored in-run via the scoring seam; diagnostic-only (excluded
       from go/no-go and headline metrics)
-- [ ] ammaccatura QA finding surfaced in run log + summary
-- [ ] Train-good + validation-good p95/p99/max in metrics/summary; night CSV
+- [x] ammaccatura QA finding surfaced in run log + summary
+- [x] Train-good + validation-good p95/p99/max in metrics/summary; night CSV
       consumers tolerate the new columns; full suite passes
+
+## Answer
+
+`runner.run` applies `intake.split_gray_by_tag` at the training-row assembly
+when `poc.gray_split == "tag"`; under "tag" the scored gray bucket IS the
+holdout (acceptable rows joined training; ammaccatura rows are never scored —
+their identities live in the `gray_excluded` metrics section + run log as the
+QA finding; holdout per-image scores land in `scores.csv` under `bucket=gray`)
+and is diagnostic-only — all go/no-go and score metrics match the val/test-only
+arithmetic exactly (`median_ms`/`p95_ms` include holdout rows since the latency
+rule itself is untouched, story 14). Tail metrics: pure `evaluation.tail_metrics`
+feeds train-good (one extra `score_rows` pass) and validation-good
+(`val_good_scores`) p95/p99/max into metrics.json → summary_table → night CSV
+as a sibling dict (keeps `evaluate_run`'s characterized output untouched);
+`night_report` gained the six tail columns (later fed by
+`evaluation.TAIL_STATS` constants from the review-fix pass). Tests:
+`tests/test_runner_gray_split_tail.py` (8) incl. combined
+`augmentation="geo"` + `gray_split="tag"` runs. Commits `fc7d596`…`b84dcd3` on
+`ba/06-runner-gray-split-tail`; merged as `bb00231` (clean auto-merge with
+ticket 05's runner changes); suite 270 passed at the branch tip.

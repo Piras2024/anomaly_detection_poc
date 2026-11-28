@@ -48,12 +48,32 @@ Runner: `/home/matteopiras/miniconda3/envs/anomaly-poc/bin/python tests/mini_pyt
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] FPS branch, `finalize_pool`, `greedy_coreset`, `pool_cap`, FPS-only keys
+- [x] FPS branch, `finalize_pool`, `greedy_coreset`, `pool_cap`, FPS-only keys
       and constants removed; fit path sequential-only
-- [ ] Tiled design entries fail loudly (`NotImplementedError`) before any run
+- [x] Tiled design entries fail loudly (`NotImplementedError`) before any run
       dir; tiled scoring code preserved
-- [ ] Night fps arms, bench script, mode-dispatch tests removed; summary key
+- [x] Night fps arms, bench script, mode-dispatch tests removed; summary key
       tuples updated
-- [ ] Two schema pins updated; full test suite passes; `runs_archive/` untouched
+- [x] Two schema pins updated; full test suite passes; `runs_archive/` untouched
+
+## Answer
+
+FPS retired outright: `patchcore.py` lost the fit fallback branch,
+`finalize_pool`, `greedy_coreset`, `pool_cap`, `default_pool_max` and the
+`CORESET_MODE`/`POOL_MAX_*` constants; recipe 20 → 14 keys; `_row_sq_norms`/
+`_sq_dist_to_point` kept (`_SeqState` still uses them). Tiled fit fate: the fit
+branch is removed and ALL tiling design entries fail
+`NotImplementedError` via `check_fit_support` before any run dir (step-1
+precedent); tiled scoring in `scoring.py` preserved. Retired keys on load: a
+saved meta carrying them loads fine (completeness check requires
+`RECIPE_KEYS ⊆ meta` and compares only `RECIPE_KEYS`) — archives untouched; a
+configuration "asking for FPS" failed only incidentally (TypeError on removed
+kwargs) until the review-fix pass added explicit `RETIRED_FPS_KEYS` rejection
+naming the key (story 16). `rerun_tail_maps.py` updated mechanically (it set
+the removed PocConfig fields). `bench_sequential_coreset.py` deleted per spec —
+its `verify()` builder-vs-reference equivalence diagnostic is gone with it.
+Night fps arms ("A fps", "D fps tiling") removed; summary tuples updated.
+Commits `492d8f0` on `ba/03-fps-retirement`; merged as `8336860`; suite
+270 passed at the branch tip.

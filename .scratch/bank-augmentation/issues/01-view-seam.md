@@ -38,13 +38,30 @@ fallback import, plain functions, no fixtures). Runner:
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Pure view function + seed-derivation helper live in `preprocessing.py`
+- [x] Pure view function + seed-derivation helper live in `preprocessing.py`
       beside `load_frame`; no loaders/extractors/tiles/dataset-tree awareness
-- [ ] geo: full-circle rotation, uniform 3-way flip, background-median fill
-- [ ] geo_photo: geo + the five photometric draws at the spec's fixed ranges as
+- [x] geo: full-circle rotation, uniform 3-way flip, background-median fill
+- [x] geo_photo: geo + the five photometric draws at the spec's fixed ranges as
       named module constants
-- [ ] Deterministic: same (array, policy, derived seed) → bit-identical output
-- [ ] CPU-only test suite passes (new suite beside test_preprocessing.py, plus
+- [x] Deterministic: same (array, policy, derived seed) → bit-identical output
+- [x] CPU-only test suite passes (new suite beside test_preprocessing.py, plus
       the full existing suite)
+
+## Answer
+
+`preprocessing.py` gained `view_seed(aug_seed, image_index, epoch)` and
+`augment_view(arr, policy, seed)` beside `load_frame`, with the spec's
+photometric ranges as named module constants (`VIEW_BRIGHTNESS/CONTRAST/GAMMA/
+NOISE_SIGMA/BLUR_SIGMA`) and a fixed documented draw order (rotation → flip →
+brightness → contrast → gamma → noise-σ → blur-σ) guaranteeing bit-identical
+refits. The background-median fill mirrors `framing.load_aligned` (later
+extracted into the shared `framing.background_median_fill` by the review-fix
+pass). `augment_view` dispatches only "geo"/"geo_photo" ("none" is rejected —
+epoch-1/none fits never call the seam). Tests: `tests/test_view_seam.py`
+(9 tests). Commits `bf65b64`…`54da6cf` on `ba/01-view-seam`; merged as
+`1eb1b96` into `bank-augmentation`; suite 197 passed at the merge, 270 passed
+at the branch tip after the review-fix merge (`a955ec5`). Deviation: the fill
+circle is recentered on the prepared array (the framing precedent operates on
+the full frame) — same convention, adapted coordinates.

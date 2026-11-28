@@ -44,11 +44,32 @@ Runner: `/home/matteopiras/miniconda3/envs/anomaly-poc/bin/python tests/mini_pyt
 
 **Blocked by:** 01, 04.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Epoch 1 clean, epochs 2+ one fresh view per image, manifest order; draws
+- [x] Epoch 1 clean, epochs 2+ one fresh view per image, manifest order; draws
       deterministic from `aug_seed` per (image, epoch)
-- [ ] Builder seam unchanged; scoring path provably augmentation-free
-- [ ] Epoch-1 invariant (augmented epochs=1 ≡ none) bit-identical end-to-end;
+- [x] Builder seam unchanged; scoring path provably augmentation-free
+- [x] Epoch-1 invariant (augmented epochs=1 ≡ none) bit-identical end-to-end;
       different seed → different bank; refits bit-identical
-- [ ] Augmented tiled fails loudly before any run dir; full suite passes
+- [x] Augmented tiled fails loudly before any run dir; full suite passes
+
+## Answer
+
+Recipe-driven fit-only epoch-aware dataset: `MemoryBank.fit` configures the
+fit dataset from the recipe via `PocImageDataset.set_view(policy, seed)` (loud
+`ValueError` on non-view-capable datasets when views are requested);
+`_FeatureStream` announces each builder epoch via duck-typed `set_epoch`
+(re-iteration + VRAM discipline unchanged); `__getitem__` composes
+`augment_view(arr, policy, view_seed(aug_seed, i, epoch))` after the prep rule,
+before normalization — epoch 1 clean, epochs 2+ one fresh view per image in
+manifest order. Scoring loaders are never configured → provably view-free.
+`sequential_coreset` untouched; zero runner changes for the global fit path.
+`check_fit_support` names the policy in the augmented-tiled
+`NotImplementedError` (before any run dir). Tests:
+`tests/test_augmented_epoch_stream.py` (8) — including the epoch-1 invariant
+bit-identical end-to-end for geo and geo_photo, refit bit-identity, seed
+load-bearing, view-free scoring records. Commits `ab49608`, `fb21384`,
+`8b1fbe9` on `ba/05-augmented-epoch-stream`; merged as `d2004d4`; suite 270
+passed at the branch tip. Note: this box has a GPU, so the scoring test pins
+the bank to `scoring.DEVICE` instead of a module-level device pin (avoids
+polluting later-loaded runner tests).

@@ -35,10 +35,28 @@ manifest fixtures, mini_pytest fallback import). Runner:
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Pure function in `intake.py`; deterministic partition, no seed
-- [ ] Verdict suffixes re-parsed from filenames (not `all_tags`)
-- [ ] ammaccatura rows on neither side; identities reportable for the QA finding
-- [ ] CPU-only test suite passes (new suite in the intake prior-art style, plus
+- [x] Pure function in `intake.py`; deterministic partition, no seed
+- [x] Verdict suffixes re-parsed from filenames (not `all_tags`)
+- [x] ammaccatura rows on neither side; identities reportable for the QA finding
+- [x] CPU-only test suite passes (new suite in the intake prior-art style, plus
       the full existing suite)
+
+## Answer
+
+`intake.split_gray_by_tag(gray) -> (train_additions, holdout, excluded)` beside
+`split_rows` — pure, deterministic, no seed; gray bucket in, three disjoint
+manifest-order copies out. Verdict suffixes are re-parsed from the filename
+stem via a read-side copy of the write-side verdict grammar
+(`FNAME_RE`/`REAL_DEFECTS`/`canon_tag`, following the `restore_manifest.py`
+duplication precedent; the canonicalization nuance is pinned by tests —
+buono/buona rows wearing `all_tags="dubbio"` land in train). Acceptable =
+buon*/accettabile; dubb*/sporco + untagged → holdout; real-defect rows
+(ammaccatura via filename token, `defect` column or `defect_tagged_in_good` qa
+flag) → excluded with `defect`/`qa_flags` travelling for the QA finding. The
+exclusion generalizes slightly beyond the ticket's literal wording (any
+real-defect signal excludes, not only ammaccatura) — identical on the real
+data and it enforces story 19. Tests: `tests/test_intake_gray_split.py` (5).
+Commits `f4c8e78`, `063409e` on `ba/02-gray-split`; merged as `4374a62`;
+suite 270 passed at the branch tip.
