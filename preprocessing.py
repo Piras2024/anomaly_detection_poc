@@ -38,7 +38,7 @@ import hashlib
 import numpy as np
 from PIL import Image, ImageFilter
 
-from framing import FRAME_H, FRAME_W, crop_of, load_aligned
+from framing import FRAME_H, FRAME_W, background_median_fill, crop_of, load_aligned
 
 VIEW_POLICIES = ("geo", "geo_photo")
 VIEW_BRIGHTNESS = 0.10
@@ -50,16 +50,12 @@ VIEW_BLUR_SIGMA = 1.0
 
 def _background_fill(arr):
     """Fill value for warped-out regions of a prepared array — the convention
-    framing.load_aligned established: subsample the array, take the pixels
-    outside the inscribed circle, return their median (fallback 0). The image's
-    own background, never black borders the bank would learn as good
-    appearance."""
+    framing.load_aligned established, through the one shared helper
+    (framing.background_median_fill) called with the array's own center and
+    inscribed circle. The image's own background, never black borders the
+    bank would learn as good appearance."""
     h, w = arr.shape
-    sub = arr[::16, ::16]
-    yy, xx = np.mgrid[0:sub.shape[0], 0:sub.shape[1]]
-    rr = np.hypot(xx * 16 - w / 2, yy * 16 - h / 2)
-    bg = sub[rr > min(h, w) / 2]
-    return int(np.median(bg)) if bg.size else 0
+    return background_median_fill(arr, center=(w / 2, h / 2), diameter=min(h, w))
 
 
 def view_seed(aug_seed, image_index, epoch):
