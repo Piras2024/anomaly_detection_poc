@@ -90,7 +90,7 @@ def chirality(arr):
 def test_geo_rotation_covers_the_full_circle():
     arr = chirality_fixture()
     angles = [blob_angle(augment_view(arr, "geo", s), 200, 256) for s in range(32)]
-    gaps = np.diff(sorted(angles), append=sorted(angles)[0] + 360.0)
+    gaps = np.diff(sorted(angles), append=min(angles) + 360.0)
     assert gaps.max() < 90.0  # uniform over 0-360, not a restricted arc
 
 
