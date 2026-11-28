@@ -11,9 +11,13 @@ arm, designs that are the condition's twin config renamed per arm, and the
 same-training-set control pairing (augmented arms vs the none arm on their
 own training set, the gray none arm vs the twin)."""
 import dataclasses
+import json
+import tempfile
+from pathlib import Path
 
 import night_run
 from night_run import AUG_SEED, L12, L23
+from test_acceptance_verdict import control, metrics
 
 TWIN_DESIGN = {"forate": (768, L12), "non_forate": (1024, L23)}
 
@@ -24,6 +28,19 @@ def study_knobs(poc):
     """The three policy knobs an arm is allowed to drift (spec story 30)."""
     return {"augmentation": poc.augmentation, "aug_seed": poc.aug_seed,
             "gray_split": poc.gray_split}
+
+
+def pair_metrics():
+    """Metrics for the six forate runs a verdict judges, in the runner's
+    metrics.json shape: the reused twin (c6), the gray none arm (c6gray) and
+    the four augmented arms — 'H geo' the only passing one (the twin's tails
+    are strictly above metrics()'s; the other arms fail a gate or a tail)."""
+    return {"c6": control(),                          # the reused twin: control of the baseline arms
+            "c6gray": control(auroc=0.93),            # gray none: fails the AUROC gate vs the twin
+            "c6geo": metrics(),                       # the passer
+            "c6geophoto": control(val_good_p99=16.5),  # tail not below the twin
+            "c6graygeo": control(val_good_max=22.5),   # tail not below c6gray
+            "c6graygeophoto": control(auroc=0.5)}      # fails the gate vs c6gray
 
 
 def test_five_arms_per_condition_in_plan_order():
@@ -135,3 +152,114 @@ def test_select_plan_existing_blocks_unchanged_by_the_condition_arg():
         pass
     else:
         raise AssertionError("unknown blocks must still be rejected")
+
+
+def test_condition_verdict_judges_each_arm_against_its_control():
+    m = pair_metrics()
+    v = night_run.condition_verdict("forate", m)
+    assert list(v["verdicts"]) == ARMS
+    geo = v["verdicts"]["H geo"]
+    assert geo["accepted"] is True
+    assert geo["study"] == {"augmentation": "geo", "aug_seed": AUG_SEED,
+                            "gray_split": "none"}
+    # the gray augmented arms are judged against the gray none arm, not the twin
+    assert (v["verdicts"]["H gray geo"]["tail"]["val_good_p99"]["control"]
+            == m["c6gray"]["val_good_p99"])
+    assert v["condition"] == "forate"
+    assert v["winner"] == "H geo"
+
+
+def test_condition_verdict_with_no_passing_arm_has_no_winner():
+    m = pair_metrics()
+    m["c6geo"] = control(auroc=0.5)  # the only passer now fails the gate
+    v = night_run.condition_verdict("forate", m)
+    assert v["winner"] is None
+    assert all(not verdict["accepted"] for verdict in v["verdicts"].values())
+
+
+def test_condition_verdict_names_missing_run_metrics():
+    m = pair_metrics()
+    del m["c6graygeophoto"]
+    try:
+        night_run.condition_verdict("forate", m)
+    except ValueError as err:
+        assert "c6graygeophoto" in str(err)
+    else:
+        raise AssertionError("missing arm metrics must raise loudly")
+
+
+def test_flip_config_is_one_step_from_the_verdict():
+    v = night_run.condition_verdict("forate", pair_metrics())
+    flipped = night_run.flip_config(v)
+    assert isinstance(flipped, night_run.PocConfig)
+    assert (flipped.augmentation, flipped.aug_seed, flipped.gray_split) == (
+        "geo", AUG_SEED, "none")
+    # exactly the three policy knobs flip; the night knobs stand
+    assert flipped.crop_margin_px == night_run.BASE.crop_margin_px
+    assert flipped.coreset_size == night_run.BASE.coreset_size
+
+
+def test_flip_config_on_a_custom_base_flips_only_the_policy():
+    v = night_run.condition_verdict("forate", pair_metrics())
+    day = dataclasses.replace(night_run.BASE, crop_margin_px=220)
+    flipped = night_run.flip_config(v, base=day)
+    assert flipped.crop_margin_px == 220
+    assert flipped.augmentation == "geo"
+
+
+def test_no_passing_arm_changes_nothing():
+    m = pair_metrics()
+    m["c6geo"] = control(auroc=0.5)
+    v = night_run.condition_verdict("forate", m)
+    assert night_run.flip_config(v) == night_run.BASE
+    day = dataclasses.replace(night_run.BASE, crop_margin_px=220)
+    assert night_run.flip_config(v, base=day) == day
+
+
+def test_gray_split_winner_flips_gray_split_too():
+    m = pair_metrics()
+    m["c6geo"] = control(auroc=0.5)          # the baseline geo arm fails its gate
+    m["c6graygeo"] = metrics(auroc=0.951)    # the gray geo arm beats c6gray on every tail
+    v = night_run.condition_verdict("forate", m)
+    assert v["winner"] == "H gray geo"
+    flipped = night_run.flip_config(v)
+    assert (flipped.augmentation, flipped.aug_seed, flipped.gray_split) == (
+        "geo", AUG_SEED, "tag")
+
+
+def test_format_flip_reports_the_winning_arm_and_knobs():
+    v = night_run.condition_verdict("forate", pair_metrics())
+    line = night_run.format_flip("forate", v)
+    assert "H geo" in line
+    assert str(AUG_SEED) in line and "geo" in line
+
+
+def test_format_flip_without_winner_reports_unchanged_defaults():
+    m = pair_metrics()
+    m["c6geo"] = control(auroc=0.5)
+    line = night_run.format_flip("forate", night_run.condition_verdict("forate", m))
+    assert "unchanged" in line
+
+
+def write_run(runs_dir, stamp, condition, config, metrics_dict):
+    d = Path(runs_dir) / f"{stamp}_{condition}_{config}"
+    d.mkdir(parents=True)
+    with open(d / "metrics.json", "w") as f:
+        json.dump(metrics_dict, f)
+
+
+def test_run_metrics_reads_the_newest_run_dir():
+    with tempfile.TemporaryDirectory() as d:
+        write_run(d, "20260101_000001", "forate", "c6geo", {"auroc": 0.9})
+        write_run(d, "20260102_000002", "forate", "c6geo", {"auroc": 0.97})
+        assert night_run.run_metrics("forate", "c6geo", d)["auroc"] == 0.97
+
+
+def test_condition_verdict_from_runs_judges_the_runs_on_disk():
+    with tempfile.TemporaryDirectory() as d:
+        m = pair_metrics()
+        for config, metrics_dict in m.items():
+            write_run(d, "20260101_000001", "forate", config, metrics_dict)
+        v = night_run.condition_verdict_from_runs("forate", d)
+        assert v == night_run.condition_verdict("forate", m)
+        assert v["winner"] == "H geo"

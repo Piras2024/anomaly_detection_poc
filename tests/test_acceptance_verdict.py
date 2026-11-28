@@ -35,8 +35,10 @@ def metrics(**over):
 def control(**over):
     """The arm's same-training-set control (the un-augmented twin the arm
     must beat): identical shape, tails strictly above the passing arm's."""
-    return metrics(train_good_p99=15.0, train_good_max=21.0,
-                   val_good_p99=16.0, val_good_max=22.0, **over)
+    tails = {"train_good_p99": 15.0, "train_good_max": 21.0,
+             "val_good_p99": 16.0, "val_good_max": 22.0}
+    tails.update(over)
+    return metrics(**tails)
 
 
 def test_passing_arm_with_lower_tails_is_accepted():
