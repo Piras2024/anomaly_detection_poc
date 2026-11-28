@@ -119,7 +119,7 @@ def test_tiled_run_fails_loudly_before_any_fitting():
 def test_run_recipe_carries_the_study_augmentation_and_split_keys():
     study = poc(augmentation="geo", aug_seed=7, gray_split="tag")
     with tempfile.TemporaryDirectory() as d:
-        _, _, banks, run_dir = run_once(d, "global", GLOBAL_CFG, poc=study)
+        _, _, _, run_dir = run_once(d, "global", GLOBAL_CFG, poc=study)
         cfg_json = saved_config(run_dir)
         recipe = cfg_json["recipe"]
         assert recipe["augmentation"] == "geo"
@@ -129,7 +129,7 @@ def test_run_recipe_carries_the_study_augmentation_and_split_keys():
         assert cfg_json["poc"]["gray_split"] == "tag"
     # defaults: no views are drawn, so the recipe stores aug_seed as explicit null
     with tempfile.TemporaryDirectory() as d:
-        _, _, banks, run_dir = run_once(d, "global", GLOBAL_CFG)
+        _, _, _, run_dir = run_once(d, "global", GLOBAL_CFG)
         recipe = saved_config(run_dir)["recipe"]
         assert recipe["augmentation"] == "none"
         assert recipe["aug_seed"] is None
