@@ -170,6 +170,46 @@ def go_no_go(metrics, auroc_min=0.95, recall_min=0.90, fpr_max=0.02):
     return verdicts
 
 
+# The good-score tail keys the acceptance verdict compares arm vs control on
+# (the runner writes them into every metrics.json — spec "Tail metrics").
+ACCEPTANCE_TAILS = ("train_good_p99", "train_good_max", "val_good_p99", "val_good_max")
+
+
+def acceptance_verdict(metrics, control, auroc_min=0.95, recall_min=0.90, fpr_max=0.02):
+    """Acceptance verdict for one experiment-matrix arm against its
+    same-training-set control (spec "Acceptance and default flip"): go/no-go
+    non-inferiority — go_no_go on the arm's own metrics (AUROC at auroc_min,
+    recall per defect family at recall_min, FPR at fpr_max on validation-good)
+    — AND a demonstrated lower good-score tail, p99 AND max on train-good AND
+    validation-good, each strictly below the control's value. Returns the
+    per-criterion verdicts (each with its observed value; the tail ones also
+    with the control's, so an audit shows the margin) plus the overall
+    "accepted" flag: a passing arm is eligible to become its condition's
+    default recipe; failing arms change nothing. Missing tail keys raise
+    loudly: a metrics dict without the good-score tails is not an arm run."""
+    missing = sorted({k for m in (metrics, control) for k in ACCEPTANCE_TAILS if k not in m})
+    if missing:
+        raise ValueError(f"missing good-score tail keys in metrics: {', '.join(missing)}")
+    non_inferiority = go_no_go(metrics, auroc_min, recall_min, fpr_max)
+    tail = {k: {"verdict": "PASS" if metrics[k] < control[k] else "FAIL",
+                "observed": metrics[k], "control": control[k]}
+            for k in ACCEPTANCE_TAILS}
+    accepted = (all(v["verdict"] == "PASS" for v in non_inferiority.values())
+                and all(v["verdict"] == "PASS" for v in tail.values()))
+    return {"non_inferiority": non_inferiority, "tail": tail, "accepted": accepted}
+
+
+def condition_winner(verdicts):
+    """Per-condition winner among the experiment-matrix arms (spec story 29):
+    the first accepted arm in the caller's mapping order — the plan order the
+    verdicts were built in — or None when no arm passes. Failing arms change
+    nothing, and an empty mapping has no winner by the same rule."""
+    for label, verdict in verdicts.items():
+        if verdict["accepted"]:
+            return label
+    return None
+
+
 def merged_go_no_go(res, merged_threshold, baselines, auroc_tol=0.02):
     """Go/no-go verdicts for the merged run against the recalibrated
     per-condition baselines (merged spec: one bank judged at one F1-max
