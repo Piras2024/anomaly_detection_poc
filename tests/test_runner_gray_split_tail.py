@@ -25,6 +25,7 @@ import pandas as pd
 from seam_testkit import BlockMeanExtractor, write_lr_png
 from test_runner_artifacts import GLOBAL_CFG, SCORE_COLUMNS, build_manifest, run_once
 
+import evaluation
 import runner
 from evaluation import evaluate_run, summary_table, tail_metrics
 from patchcore import load_bank
@@ -141,10 +142,6 @@ def test_tag_split_trains_on_the_acceptable_gray_rows_and_only_those():
             cfg_json["recipe"]).name
         assert (banks / cfg_json["bank"]).exists()
 
-FAKE = "fake_block_mean"
-TAIL_KEYS = ("train_good_p95", "train_good_p99", "train_good_max",
-             "val_good_p95", "val_good_p99", "val_good_max")
-
 
 def saved_config(run_dir):
     with open(Path(run_dir) / "config.json") as f:
@@ -190,6 +187,12 @@ def test_tail_metrics_round_like_the_metric_dicts_and_raise_on_empty():
     assert tail_metrics([1.0, 2.0, 3.0, 4.0]) == {"p95": 3.85, "p99": 3.97, "max": 4.0}
     with raises(ValueError, match="empty"):
         tail_metrics([])
+
+
+def test_tail_keys_match_the_shared_constants():
+    # the runner's metrics.json tail keys and the report's columns quote the
+    # evaluation constants: one definition, this literal is the cross-check
+    assert TAIL_KEYS == evaluation.TRAIN_GOOD_TAILS + evaluation.VAL_GOOD_TAILS
 
 
 def test_tail_columns_flow_into_the_cross_run_summary_table():

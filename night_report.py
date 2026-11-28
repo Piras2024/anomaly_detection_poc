@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from evaluation import TRAIN_GOOD_TAILS, VAL_GOOD_TAILS
+
 AUROC_MIN, RECALL_MIN, FPR_MAX = 0.95, 0.90, 0.02  # go/no-go (GLOSSARY.md)
 POC_KEYS = ("coreset_size", "coreset_epochs", "augmentation", "aug_seed", "gray_split",
             "score_sigma")
@@ -83,8 +85,7 @@ else:
     df["GO"] = (df.auroc >= AUROC_MIN) & (df.min_recall >= RECALL_MIN) & (df.fpr <= FPR_MAX)
     cols = ["condition", "config", *POC_KEYS,
             "auroc", "fpr", "min_recall", "GO", "median_ms", "p95_ms",
-            "train_good_p95", "train_good_p99", "train_good_max",
-            "val_good_p95", "val_good_p99", "val_good_max"] + rec
+            *TRAIN_GOOD_TAILS, *VAL_GOOD_TAILS] + rec
     cols = [c for c in cols if c in df.columns]
     pd.set_option("display.width", 250)
     pd.set_option("display.max_columns", None)

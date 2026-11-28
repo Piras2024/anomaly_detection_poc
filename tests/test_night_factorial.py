@@ -189,6 +189,12 @@ def test_condition_verdict_names_missing_run_metrics():
         raise AssertionError("missing arm metrics must raise loudly")
 
 
+def test_policy_knobs_is_the_one_named_triple():
+    # the (augmentation, aug_seed, gray_split) triple has a single name: the
+    # verdict's per-arm study dict and the night summary key list quote it
+    assert night_run.POLICY_KNOBS == ("augmentation", "aug_seed", "gray_split")
+
+
 def test_flip_config_is_one_step_from_the_verdict():
     v = night_run.condition_verdict("forate", pair_metrics())
     flipped = night_run.flip_config(v)

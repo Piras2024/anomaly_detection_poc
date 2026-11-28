@@ -82,6 +82,10 @@ PLAN = [
 # condizione). Un aug_seed di studio fisso alimenta tutti i bracci augmentati.
 AUG_SEED = 42
 
+# le tre policy knob della matrice e del flip: un solo nome, così il study
+# dict del verdetto e la lista chiavi del riepilogo citano la stessa tripla
+POLICY_KNOBS = ("augmentation", "aug_seed", "gray_split")
+
 TWIN = {"forate": g("c6", 768, L12), "non_forate": g("c4g1024", 1024)}
 
 # suffisso label, augmentation, gray_split, suffisso config, suffisso controllo:
@@ -165,8 +169,7 @@ def condition_verdict(condition, metrics_by_config):
     verdicts = {}
     for label, poc, design in factorial_plan(condition):
         arm_cfg = design[0]["name"]
-        verdicts[label] = {"study": {k: getattr(poc, k)
-                                     for k in ("augmentation", "aug_seed", "gray_split")},
+        verdicts[label] = {"study": {k: getattr(poc, k) for k in POLICY_KNOBS},
                            **evaluation.acceptance_verdict(metrics_by_config[arm_cfg],
                                                            metrics_by_config[controls[arm_cfg]])}
     return {"condition": condition, "verdicts": verdicts,
@@ -420,9 +423,9 @@ def main():
     if len(df):
         df = df[df.run >= NIGHT].reset_index(drop=True)
         extra = [{k: json.load(open(RUNS_DIR / r / "config.json"))["poc"][k]
-                  for k in ("coreset_size", "coreset_epochs", "augmentation", "aug_seed",
-                            "gray_split", "score_sigma", "score_pool", "score_topk",
-                            "score_toppct")} for r in df.run]
+                  for k in ("coreset_size", "coreset_epochs", *POLICY_KNOBS,
+                            "score_sigma", "score_pool", "score_topk", "score_toppct")}
+                 for r in df.run]
         df = pd.concat([df, pd.DataFrame(extra)], axis=1)
     df.to_csv(OUT / f"night_{NIGHT}_summary.csv", index=False)
     log(f"{time.strftime('%H:%M:%S')} | fine | summary -> night_{NIGHT}_summary.csv")

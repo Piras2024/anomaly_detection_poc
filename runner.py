@@ -49,7 +49,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from evaluation import evaluate_run, tail_metrics, val_good_scores
+from evaluation import (
+    TRAIN_GOOD_TAILS,
+    TAIL_STATS,
+    VAL_GOOD_TAILS,
+    evaluate_run,
+    tail_metrics,
+    val_good_scores,
+)
 import framing
 import intake
 from patchcore import (
@@ -361,11 +368,13 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
     # through the same seam (one extra pass over the train set — accepted
     # cost), validation-good already a by-product of threshold setting. The
     # train scores stay out of scores.csv/res — the tail lives in metrics.json.
+    # Keys from the shared evaluation constants, never re-spelled here.
     train_good = score_rows(train_rows, root, extractor, bank, cfg, poc)
-    tail = {f"train_good_{k}": v for k, v in tail_metrics(
-        [r["score"] for r in train_good]).items()}
-    tail.update({f"val_good_{k}": v for k, v in tail_metrics(
-        val_good_scores(res)).items()})
+    train_stats = tail_metrics([r["score"] for r in train_good])
+    tail = {key: train_stats[stat]
+            for key, stat in zip(TRAIN_GOOD_TAILS, TAIL_STATS)}
+    val_stats = tail_metrics(val_good_scores(res))
+    tail.update({key: val_stats[stat] for key, stat in zip(VAL_GOOD_TAILS, TAIL_STATS)})
 
     if keep_maps and recs.get("test"):
         test_recs = recs["test"]
