@@ -15,9 +15,10 @@ import json
 import tempfile
 from pathlib import Path
 
+from test_acceptance_verdict import control, metrics
+
 import night_run
 from night_run import AUG_SEED, L12, L23
-from test_acceptance_verdict import control, metrics
 
 TWIN_DESIGN = {"forate": (768, L12), "non_forate": (1024, L23)}
 
