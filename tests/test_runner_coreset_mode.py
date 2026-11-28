@@ -167,6 +167,54 @@ def test_unknown_study_values_fail_before_run_dir_in_run():
         assert not (Path(d) / "run").exists()
 
 
+def test_augmented_study_without_an_integer_aug_seed_fails_before_any_run_dir():
+    # the fit-time views derive their draws from aug_seed: an augmented study
+    # without an integer seed (None included — the "forgot to set it" case,
+    # and a bool is not a seed) must fail loudly before anything runs
+    design = [{"name": "g", **GLOBAL_CFG}]
+    for bad_seed in (None, "42", 4.0, True):
+        with tempfile.TemporaryDirectory() as d:
+            runs_dir = Path(d) / "runs"
+            with raises(ValueError, match="aug_seed"):
+                runner.run_design(design, "forate", None, {}, root=d,
+                                  banks_dir=Path(d) / "banks", runs_dir=runs_dir,
+                                  poc=poc(augmentation="geo", aug_seed=bad_seed))
+            assert not runs_dir.exists()
+
+
+def test_retired_fps_study_keys_fail_before_any_run_dir():
+    # a study configuration still carrying a retired FPS key must fail loudly
+    # naming it (FPS mode was removed, sequential only) — no silent fallback
+    study = poc()
+    study.coreset_mode = "fps"
+    design = [{"name": "g", **GLOBAL_CFG}]
+    with tempfile.TemporaryDirectory() as d:
+        runs_dir = Path(d) / "runs"
+        with raises(ValueError, match="coreset_mode") as e:
+            runner.run_design(design, "forate", None, {}, root=d,
+                              banks_dir=Path(d) / "banks", runs_dir=runs_dir, poc=study)
+        assert "FPS mode was removed" in str(e.value)
+        assert not runs_dir.exists()
+
+
+def test_retired_fps_keys_fail_the_study_mapping_check():
+    with raises(ValueError, match="pool_max_gpu") as e:
+        runner.check_study_keys({"coreset_size": 8192, "pool_max_gpu": 11,
+                                 "coreset_mode": "fps"})
+    assert "coreset_mode" in str(e.value)
+    assert "FPS mode was removed" in str(e.value)
+
+
+def test_check_fit_support_requires_the_study_poc():
+    # both callers pass the study poc; the old poc=None default is dropped so
+    # the check can never silently skip the augmentation policy
+    try:
+        runner.check_fit_support("g", dict(GLOBAL_CFG))
+    except TypeError:
+        return
+    raise AssertionError("poc=None default is back: check_fit_support must require the study poc")
+
+
 def test_tiled_design_fails_before_any_run_dir_exists():
     design = [{"name": "g", **GLOBAL_CFG}, {"name": "t", **TILED_CFG}]
     with tempfile.TemporaryDirectory() as d:

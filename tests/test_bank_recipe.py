@@ -71,6 +71,31 @@ def test_recipe_builder_exports_key_set():
     assert set(r) == RECIPE_KEYS
 
 
+def test_recipe_builder_rejects_retired_fps_keys_by_name():
+    # a recipe still asking for the FPS coreset fails loudly naming the key —
+    # FPS mode was removed, sequential is the only fit path, and no silent
+    # fallback may masquerade as a result (spec story 16)
+    try:
+        bank_recipe(backbone="b", layers=[], tiling=False, rotation=False,
+                    coreset_mode="fps")
+    except ValueError as err:
+        assert "coreset_mode" in str(err)
+        assert "FPS mode was removed" in str(err)
+        assert "sequential" in str(err)
+    else:
+        raise AssertionError("retired FPS recipe keys must be rejected by name")
+    try:
+        bank_recipe(backbone="b", layers=[], tiling=False, rotation=False,
+                    coreset_ratio=0.1, pool_seed=3, pool_max_gpu=11,
+                    pool_max_cpu=8, vram_fraction=0.9)
+    except ValueError as err:
+        for key in ("coreset_ratio", "pool_seed", "pool_max_gpu", "pool_max_cpu",
+                    "vram_fraction"):
+            assert key in str(err)
+    else:
+        raise AssertionError("every retired FPS recipe key must be rejected by name")
+
+
 def test_recipe_builder_stores_aug_seed_as_explicit_null_when_no_views_are_drawn():
     # aug_seed only carries a value when views are drawn: with augmentation
     # "none" it is an explicit null (the FPS-null precedent); the policy

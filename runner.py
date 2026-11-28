@@ -56,6 +56,7 @@ from patchcore import (
     DEVICE,
     MemoryBank,
     PatchFeatureExtractor,
+    RETIRED_FPS_KEYS,
     bank_recipe,
     load_bank,
     poc_image_loader,
@@ -94,14 +95,14 @@ AUGMENTATIONS = ("none", "geo", "geo_photo")
 GRAY_SPLITS = ("none", "tag")
 
 
-def check_fit_support(name, cfg, poc=None):
+def check_fit_support(name, cfg, poc):
     """Fail loudly before any fitting work when no builder can serve this
     experiment: the tiled fit loop was retired with the FPS coreset it fed,
     so tiling design entries have no fit path (never a silent global refit) —
     and the augmented epoch stream is the global fit path only, so an
     augmented tiled entry names its policy in the same failure."""
     if cfg.get("tiling"):
-        if poc is not None and poc.augmentation != "none":
+        if poc.augmentation != "none":
             raise NotImplementedError(
                 f"{name}: tiled experiments do not support "
                 f"augmentation={poc.augmentation!r} — the fit-time view stream is "
@@ -112,15 +113,35 @@ def check_fit_support(name, cfg, poc=None):
 
 
 def check_study_values(poc):
-    """Fail loudly on unknown study-level augmentation/gray-split policies
-    before any fitting work (the old mode-check style: name the value, list
-    the allowed ones)."""
+    """Fail loudly on unknown study-level augmentation/gray-split policies, on
+    a study configuration still carrying a retired FPS key, and on an
+    augmentation policy without the integer seed its views draw from, before
+    any fitting work (the old mode-check style: name the value, list the
+    allowed ones)."""
+    retired = sorted(k for k in RETIRED_FPS_KEYS if hasattr(poc, k))
+    if retired:
+        raise ValueError(f"retired FPS study key(s) {', '.join(retired)}: "
+                         "FPS mode was removed (use sequential)")
     if poc.augmentation not in AUGMENTATIONS:
         raise ValueError(f"unknown augmentation {poc.augmentation!r} "
                          f"(allowed: {list(AUGMENTATIONS)})")
     if poc.gray_split not in GRAY_SPLITS:
         raise ValueError(f"unknown gray_split {poc.gray_split!r} "
                          f"(allowed: {list(GRAY_SPLITS)})")
+    if poc.augmentation != "none" and (not isinstance(poc.aug_seed, int)
+                                       or isinstance(poc.aug_seed, bool)):
+        raise ValueError(f"augmentation {poc.augmentation!r} draws its fit-time views "
+                         f"from aug_seed: set an integer aug_seed, got {poc.aug_seed!r}")
+
+
+def check_study_keys(study):
+    """Fail loudly on a study-configuration mapping (the persisted flip
+    overrides, a hand-written study dict) still carrying a retired FPS key:
+    FPS mode was removed (use sequential) — no silent fallback exists."""
+    retired = sorted(RETIRED_FPS_KEYS & set(study))
+    if retired:
+        raise ValueError(f"retired FPS study key(s) {', '.join(retired)}: "
+                         "FPS mode was removed (use sequential)")
 
 
 def find_root():
