@@ -55,3 +55,14 @@ def test_unknown_policy_is_rejected_by_name():
         augment_view(arr, "sepia", 0)
     with raises(ValueError, match="none"):
         augment_view(arr, "none", 0)
+
+
+def test_geo_fill_is_the_image_own_background_median():
+    arr = patterned_array()  # background 200, off-center block: median fill is 200
+    corners = [(slice(0, 6), slice(0, 6)), (slice(0, 6), slice(-6, None)),
+               (slice(-6, None), slice(0, 6)), (slice(-6, None), slice(-6, None))]
+    for seed in (0, 1, 2, 3, 4, 5):
+        out = augment_view(arr, "geo", seed)
+        for sy, sx in corners:  # warped-out regions: 200 (the image's own bg), never 0
+            assert np.all(out[sy, sx] == 200)
+        assert np.any(out != arr)
