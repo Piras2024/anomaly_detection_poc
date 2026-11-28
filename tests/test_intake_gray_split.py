@@ -130,6 +130,20 @@ def test_split_is_deterministic_and_leaves_the_input_untouched():
     assert gray.loc[gray.rel_path == rel_of("buono"), "all_tags"].item() == "dubbio"
 
 
+def test_verdict_prefix_variants_read_the_canonical_grammar():
+    # the verdict classes go through the read-side canon_tag, not a parallel
+    # startswith encoding: a prefix form of the same verdict classifies alike
+    gray = gray_bucket([
+        gray_row("ammacca", defect="ammaccatura", all_tags="ammaccatura"),
+        gray_row("dubbia", all_tags="dubbio", qa_flags="gray_tag"),
+        gray_row("buona", all_tags="dubbio", qa_flags="gray_tag"),
+    ])
+    train, holdout, excluded = intake.split_gray_by_tag(gray)
+    assert list(excluded.rel_path) == [rel_of("ammacca")]
+    assert list(train.rel_path) == [rel_of("buona")]
+    assert list(holdout.rel_path) == [rel_of("dubbia")]
+
+
 def test_empty_gray_bucket_partitions_into_three_empty_frames():
     gray = gray_bucket([])
     train, holdout, excluded = intake.split_gray_by_tag(gray)
