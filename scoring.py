@@ -6,7 +6,7 @@ records`. `rows` is one bucket's manifest rows (pandas DataFrame, prep already
 decided); `cfg` is the design entry as it exists (tiling flag, tile_size/
 tile_stride or input_size, rotation, crop); `poc` supplies tile top-k, tile
 pad, score sigma and the global score pooling (score_pool/score_topk/
-score_toppct; duck-typed: only those fields are read). It
+score_toppct/patch_num_neighbors; duck-typed: only those fields are read). It
 returns one record per row — plain dicts with keys exactly
 {"row", "score", "cmap", "latency_ms"}: the manifest row, the image score
 (float), the full anomaly map and the latency in ms. The map is ALWAYS
@@ -80,7 +80,7 @@ def score_rows(rows, root, extractor, bank, cfg, poc):
     return recs
 
 
-def _score_patch(bank, f_j, out_size, sigma, forward_share_s):
+def _score_patch(bank, f_j, out_size, sigma, forward_share_s, num_neighbors=1):
     """One patch's scoring block, tiled path only (the global path batches
     k-NN + upsampling across the loader batch through bank.score_batch):
     k-NN distance to the bank -> bilinear upsample to (out_size, out_size)
@@ -88,7 +88,7 @@ def _score_patch(bank, f_j, out_size, sigma, forward_share_s):
     to the patch: the batch's forward share plus the patch's own k-NN +
     upsample + smoothing — the latency-attribution shape of the module rule)."""
     t1 = time.perf_counter()
-    m = bank.score_image(f_j)
+    m = bank.score_image(f_j, num_neighbors=num_neighbors)
     m = F.interpolate(torch.from_numpy(m)[None, None], size=(out_size, out_size),
                       mode="bilinear", align_corners=False)[0, 0].numpy()
     m = ndimage.gaussian_filter(m, sigma)
@@ -171,7 +171,8 @@ def _score_rows_global(rows, root, extractor, bank, cfg, poc):
         f = extractor(x.to(DEVICE))
         forward_s = time.perf_counter() - t0
         t1 = time.perf_counter()
-        up = F.interpolate(bank.score_batch(f), size=(S, S), mode="bilinear",
+        up = F.interpolate(bank.score_batch(f, num_neighbors=getattr(poc, "patch_num_neighbors", 1)),
+                           size=(S, S), mode="bilinear",
                            align_corners=False)
         maps = up[:, 0].contiguous().cpu().numpy()
         knn_s = time.perf_counter() - t1
@@ -198,7 +199,7 @@ def _score_rows_tiled(rows, root, extractor, bank, cfg, poc):
         score, canvas, lat_ms = _score_image_tiled(
             extractor, bank, root / row.rel_path, row, cfg,
             tile_topk=poc.tile_topk, pad_px=poc.tile_pad_px,
-            score_sigma=poc.score_sigma,
+            score_sigma=poc.score_sigma, patch_num_neighbors=getattr(poc, "patch_num_neighbors", 1),
             rotation=bool(cfg["rotation"]), crop=bool(cfg["crop"]))
         out.append({"row": row, "score": score, "latency_ms": lat_ms,
                     "cmap": canvas})
@@ -207,7 +208,7 @@ def _score_rows_tiled(rows, root, extractor, bank, cfg, poc):
 
 @torch.no_grad()
 def _score_image_tiled(extractor, bank, path, row, cfg, *, tile_topk, pad_px,
-                       score_sigma, rotation=False, crop=True):
+                       score_sigma, patch_num_neighbors=1, rotation=False, crop=True):
     """Score one image at native resolution (internal detail of the tiled
     path; the seam is score_rows). Returns (image_score, anomaly canvas at
     native resolution, latency_ms over forward + k-NN + map aggregation).
@@ -234,7 +235,8 @@ def _score_image_tiled(extractor, bank, path, row, cfg, *, tile_topk, pad_px,
         forward_s = time.perf_counter() - t0
         for j in range(f.shape[0]):
             m, lat_s = _score_patch(bank, f[j], ts, score_sigma,
-                                    forward_s / f.shape[0])
+                                    forward_s / f.shape[0],
+                                    num_neighbors=patch_num_neighbors)
             ty, tx, _ = tiles[i + j]
             canvas[ty:ty + ts, tx:tx + ts] = np.maximum(canvas[ty:ty + ts, tx:tx + ts], m)
             tile_scores.append(float(m.max()))

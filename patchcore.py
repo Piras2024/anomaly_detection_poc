@@ -147,11 +147,12 @@ def chunked_cdist_min(a, b, chunk=4096):
 def chunked_cdist_knn(a, b, k=1, chunk=4096):
     """K smallest euclidean distances of each row of a to all rows of b
     (ascending) plus the indices of those rows in b, chunked over b so the
-    temporary stays chunk*D. The two bank searches the reweighting runs
-    (MemoryBank.reweight_support) are the only callers: k=1 for the NN-entry
-    index of the hot patch embedding, k=REWEIGHT_NEIGHBORS for that entry's
-    support-row indices. chunked_cdist_min stays the min-only scoring
-    path."""
+    temporary stays chunk*D. The callers are the reweighting's two bank
+    searches (MemoryBank.reweight_support) and the k-NN patch scoring
+    (MemoryBank.score_image/score_batch with num_neighbors > 1): k=1 for the
+    NN-entry index of the hot patch embedding, k=REWEIGHT_NEIGHBORS for that
+    entry's support-row indices, k=num_neighbors for the mean patch distance.
+    chunked_cdist_min stays the min-only scoring path."""
     k = max(1, min(int(k), b.shape[0]))
     best_d, best_i = None, None
     for i in range(0, b.shape[0], chunk):
@@ -506,27 +507,43 @@ class MemoryBank:
         return self
 
     @torch.no_grad()
-    def score_image(self, f):
+    def score_image(self, f, num_neighbors=1):
+        """Patch anomaly map: euclidean distance of each patch embedding to the
+        bank. num_neighbors=1 is the min-only classic (patchcore-inspection);
+        k > 1 scores the mean distance to the k nearest bank rows (anomalib
+        PatchCore's m=9 default) — a patch with one coincidental close NN is
+        pulled toward its own neighborhood while a genuinely novel patch keeps
+        scoring: the good-tail smoothing the min-only map lacks."""
         D, h, w = f.shape
         x = f.reshape(D, h * w).T
-        return chunked_cdist_min(x, self.bank).reshape(h, w).cpu().numpy()
+        k = max(1, min(int(num_neighbors), self.bank.shape[0]))
+        if k == 1:
+            return chunked_cdist_min(x, self.bank).reshape(h, w).cpu().numpy()
+        knn_d, _ = chunked_cdist_knn(x, self.bank, k=k)
+        return knn_d.mean(dim=1).reshape(h, w).cpu().numpy()
 
     @torch.no_grad()
-    def score_batch(self, f, temp_budget=1 << 28):
+    def score_batch(self, f, temp_budget=1 << 28, num_neighbors=1):
         """Batched k-NN scoring: (B, D, h, w) patch features -> raw distance
         maps (B, 1, h, w) as a GPU tensor — the caller keeps map aggregation
         on the GPU and does one host transfer per batch instead of one per
         image. One chunked GEMM pass for all B images' patches (per-row
-        arithmetic identical to score_image); query rows are sliced so the
-        rows x bank fp32 temporary stays under `temp_budget` elements (the
-        full 8 x 128 x 128 batch at input 1024 against a 4096 bank is
-        2.1 GB as one block)."""
+        arithmetic identical to score_image; num_neighbors > 1 scores the mean
+        distance to the k nearest bank rows, same smoothing as there); query
+        rows are sliced so the rows x bank fp32 temporary stays under
+        `temp_budget` elements (the full 8 x 128 x 128 batch at input 1024
+        against a 4096 bank is 2.1 GB as one block)."""
         B, D, h, w = f.shape
         x = f.permute(0, 2, 3, 1).reshape(B * h * w, D)
         step = max(1, temp_budget // max(1, self.bank.shape[0]))
+        k = max(1, min(int(num_neighbors), self.bank.shape[0]))
         d = torch.empty(B * h * w, device=x.device, dtype=x.dtype)
         for i in range(0, x.shape[0], step):
-            d[i:i + step] = chunked_cdist_min(x[i:i + step], self.bank)
+            if k == 1:
+                d[i:i + step] = chunked_cdist_min(x[i:i + step], self.bank)
+            else:
+                knn_d, _ = chunked_cdist_knn(x[i:i + step], self.bank, k=k)
+                d[i:i + step] = knn_d.mean(dim=1)
         return d.view(B, 1, h, w)
 
     @torch.no_grad()
