@@ -18,7 +18,7 @@ from pathlib import Path
 import pandas as pd
 
 AUROC_MIN, RECALL_MIN, FPR_MAX = 0.95, 0.90, 0.02  # go/no-go (GLOSSARY.md)
-POC_KEYS = ("coreset_mode", "coreset_size", "coreset_epochs", "score_sigma")
+POC_KEYS = ("coreset_size", "coreset_epochs", "score_sigma")
 
 
 def find_out():

@@ -2,8 +2,6 @@
 avere in maps.npz anche le top-N mappe good (coda dei falsi positivi).
 Bank in cache: solo scoring, pochi minuti. Uso: python rerun_tail_maps.py
 """
-import dataclasses
-
 import pandas as pd
 
 import framing
@@ -13,9 +11,7 @@ from runner import PocConfig
 ROOT = runner.find_root()
 OUT = ROOT / "poc_output"
 
-POC = dataclasses.replace(
-    PocConfig(crop_margin_px=120, pool_max_gpu=2_000_000, vram_fraction=0.85),
-    coreset_mode="sequential", coreset_size=4096, coreset_epochs=5)
+POC = PocConfig(crop_margin_px=120, coreset_size=4096, coreset_epochs=5)
 runner.set_seed(42)
 
 manifest = pd.read_csv(OUT / "manifest.csv", keep_default_na=False)
