@@ -6,6 +6,9 @@ frozen ImageNet backbone -> concat patch embeddings from the configured layers
 (upsampled to a common grid) + 3x3 avg-pool neighborhood aggregation ->
 sequential coreset subsampling to the configured size -> memory bank.
 Test patches are scored by chunked exact k-NN distance to the bank.
+An augmented recipe streams the fit-time views through the same path: epoch 1
+the clean prepared originals, epochs 2+ one fresh view per image per epoch
+(preprocessing.augment_view, drawn from the recipe's aug_seed).
 
 Grayscale input is replicated to 3 ImageNet-normalized channels (data are
 8-bit gray). Every frame is prepared by one call into
@@ -38,7 +41,7 @@ from torch.utils.data import DataLoader, Dataset
 from tqdm.auto import tqdm
 
 from framing import FRAME_H, FRAME_W, PIPELINE_VERSION
-from preprocessing import load_frame
+from preprocessing import augment_view, load_frame, view_seed
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 MEAN = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
@@ -59,7 +62,15 @@ def set_seed(seed=42):
 class PocImageDataset(Dataset):
     """Gray PNGs (optional registered crop, optional canonical-rotation warp)
     resized to a square input, 3-channel normalized. Returns (tensor,
-    positional index)."""
+    positional index).
+
+    Fit-time views compose here, after the prep-time rule and before
+    normalization, when a view policy is configured (the fit path only —
+    MemoryBank.fit sets it from the bank recipe): epoch 1 streams the clean
+    prepared originals and every later epoch one fresh augmented view per
+    image, seeded per (image, epoch) from the policy's seed. The default
+    configuration (policy "none") never augments — the scoring path's
+    loaders are never configured for views."""
 
     def __init__(self, rows, input_size, root, mean=None, std=None,
                  frame_w=FRAME_W, frame_h=FRAME_H, rotation=False):
@@ -70,14 +81,30 @@ class PocImageDataset(Dataset):
         self.std = STD if std is None else std
         self.frame_w, self.frame_h = frame_w, frame_h
         self.rotation = rotation
+        self.augmentation, self.aug_seed, self.epoch = "none", None, 1
 
     def __len__(self):
         return len(self.rows)
+
+    def set_view(self, augmentation, aug_seed):
+        """Configure the fit-time view policy and its seed — the fit path's
+        only configuration route, so the stream is a pure function of the
+        recipe — and restart at epoch 1 (the clean originals)."""
+        self.augmentation, self.aug_seed = augmentation, aug_seed
+        self.epoch = 1
+
+    def set_epoch(self, epoch):
+        """Builder-epoch boundary, announced by the feature stream at the
+        start of each pass: epoch 1 streams clean originals, epochs 2+ views."""
+        self.epoch = int(epoch)
 
     def __getitem__(self, i):
         r = self.rows[i]
         arr = load_frame(self.root / r.rel_path, r, rotation=self.rotation, crop=True,
                          resize=self.size)
+        if self.augmentation != "none" and self.epoch > 1:
+            arr = augment_view(arr, self.augmentation,
+                               view_seed(self.aug_seed, i, self.epoch))
         t = torch.from_numpy(arr.astype(np.float32) / 255.0).unsqueeze(0).repeat(3, 1, 1)
         return (t - self.mean) / self.std, i
 
@@ -373,13 +400,21 @@ class _FeatureStream:
     progress bar only. Nothing from batch k survives into forward k+1: the
     extractor output is dropped before the yield and the yielded batch right
     after it, so on the GPU the previous batch never stacks on the next
-    forward's peak (at input_size 1696 one batch is ~2.2 GB)."""
+    forward's peak (at input_size 1696 one batch is ~2.2 GB). Each iteration
+    is one builder epoch and is announced to the loader's dataset, so a
+    view-configured fit streams epoch 1 clean and one fresh view per image
+    per later epoch; datasets without an epoch channel are streamed as-is."""
 
     def __init__(self, extractor, loader, device):
         self.extractor, self.loader, self.device = extractor, loader, device
         self.patches_per_epoch = None
+        self.epoch = 0
 
     def __iter__(self):
+        self.epoch += 1
+        set_epoch = getattr(self.loader.dataset, "set_epoch", None)
+        if set_epoch is not None:
+            set_epoch(self.epoch)
         for x, _ in self.loader:
             with torch.no_grad():
                 f = self.extractor(x.to(self.device))
@@ -409,10 +444,22 @@ class MemoryBank:
         meta, adding only the post-fit derived counters. The extracted patch
         batches stream straight through the builder seam — no patch pool ever
         exists, and bank content is a deterministic function of the
-        manifest-ordered data and the recipe. The builder replays the stream
-        once per epoch, so each epoch re-runs loader -> extractor
-        (_FeatureStream) instead of holding every patch in host memory; cuDNN
-        is pinned deterministic for the fit so the passes agree bit for bit."""
+        manifest-ordered data and the recipe. An augmented recipe (policy
+        "geo"/"geo_photo") configures the fit dataset to stream the fit-time
+        views: epoch 1 the clean prepared originals, epochs 2+ one fresh view
+        per image per epoch, in manifest order, drawn from the recipe's
+        aug_seed — the scoring path's loaders are never configured, so it
+        never sees a view. The builder replays the stream once per epoch, so
+        each epoch re-runs loader -> extractor (_FeatureStream) instead of
+        holding every patch in host memory; cuDNN is pinned deterministic for
+        the fit so the passes agree bit for bit."""
+        ds = getattr(loader, "dataset", None)
+        if hasattr(ds, "set_view"):
+            ds.set_view(recipe["augmentation"], recipe["aug_seed"])
+        elif recipe["augmentation"] != "none":
+            raise ValueError(
+                f"augmentation {recipe['augmentation']!r} needs a view-capable fit "
+                f"dataset (PocImageDataset), got {type(ds).__name__}")
         # cuDNN may pick nondeterministic kernels; each epoch re-extracts,
         # so the passes must agree bit for bit for the bank to be a pure
         # function of data + recipe.
