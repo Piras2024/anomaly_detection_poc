@@ -170,6 +170,46 @@ def go_no_go(metrics, auroc_min=0.95, recall_min=0.90, fpr_max=0.02):
     return verdicts
 
 
+# The good-score tail keys the acceptance verdict compares arm vs control on
+# (the runner writes them into every metrics.json — spec "Tail metrics").
+ACCEPTANCE_TAILS = ("train_good_p99", "train_good_max", "val_good_p99", "val_good_max")
+
+
+def acceptance_verdict(metrics, control, auroc_min=0.95, recall_min=0.90, fpr_max=0.02):
+    """Acceptance verdict for one experiment-matrix arm against its
+    same-training-set control (spec "Acceptance and default flip"): go/no-go
+    non-inferiority — go_no_go on the arm's own metrics (AUROC at auroc_min,
+    recall per defect family at recall_min, FPR at fpr_max on validation-good)
+    — AND a demonstrated lower good-score tail, p99 AND max on train-good AND
+    validation-good, each strictly below the control's value. Returns the
+    per-criterion verdicts (each with its observed value; the tail ones also
+    with the control's, so an audit shows the margin) plus the overall
+    "accepted" flag: a passing arm is eligible to become its condition's
+    default recipe; failing arms change nothing. Missing tail keys raise
+    loudly: a metrics dict without the good-score tails is not an arm run."""
+    missing = sorted({k for m in (metrics, control) for k in ACCEPTANCE_TAILS if k not in m})
+    if missing:
+        raise ValueError(f"missing good-score tail keys in metrics: {', '.join(missing)}")
+    non_inferiority = go_no_go(metrics, auroc_min, recall_min, fpr_max)
+    tail = {k: {"verdict": "PASS" if metrics[k] < control[k] else "FAIL",
+                "observed": metrics[k], "control": control[k]}
+            for k in ACCEPTANCE_TAILS}
+    accepted = (all(v["verdict"] == "PASS" for v in non_inferiority.values())
+                and all(v["verdict"] == "PASS" for v in tail.values()))
+    return {"non_inferiority": non_inferiority, "tail": tail, "accepted": accepted}
+
+
+def condition_winner(verdicts):
+    """Per-condition winner among the experiment-matrix arms (spec story 29):
+    the first accepted arm in the caller's mapping order — the plan order the
+    verdicts were built in — or None when no arm passes. Failing arms change
+    nothing, and an empty mapping has no winner by the same rule."""
+    for label, verdict in verdicts.items():
+        if verdict["accepted"]:
+            return label
+    return None
+
+
 def merged_go_no_go(res, merged_threshold, baselines, auroc_tol=0.02):
     """Go/no-go verdicts for the merged run against the recalibrated
     per-condition baselines (merged spec: one bank judged at one F1-max
@@ -292,3 +332,27 @@ def gray_zone_report(res, fpr_target=0.02, threshold=None):
     flagged = gray[gray.score >= thr]
     return {"total": len(gray), "flagged": len(flagged), "threshold": thr,
             "paths": [Path(p).name for p in flagged.rel_path]}
+
+
+def gray_contamination(arm, control):
+    """Read-at-a-glance contamination verdict for a gray-split arm's held-out
+    gray scores versus its control bank (spec story 23): held-out gray scores
+    RISING versus the control mean the bank learned gray-zone appearance it
+    should not have. arm/control are the two runs' gray_holdout summary
+    sections (n + p95/p99/max, as written under gray_split="tag"); the p99
+    and max tails are compared, a metric flagged rising when the arm's value
+    exceeds the control's, and the overall verdict is RISING when either
+    tail rises — a contamination signal is surfaced, not buried. Diagnostic
+    only: never an acceptance criterion, never inside go/no-go. Missing or
+    unscored sections raise loudly: the control of a gray-split arm must have
+    scored the same holdout in-run (a gray_split="none" run scores its gray
+    bucket into scores.csv only — no section to compare against)."""
+    for side, section in (("arm", arm), ("control", control)):
+        if not section or section.get("p99") is None or section.get("max") is None:
+            raise ValueError(f"no gray_holdout scores on the {side} run: a contamination "
+                             "comparison needs both runs' held-out gray sections")
+    p99_rising = arm["p99"] > control["p99"]
+    max_rising = arm["max"] > control["max"]
+    return {"p99": {"arm": arm["p99"], "control": control["p99"], "rising": p99_rising},
+            "max": {"arm": arm["max"], "control": control["max"], "rising": max_rising},
+            "verdict": "RISING" if (p99_rising or max_rising) else "FLAT"}
