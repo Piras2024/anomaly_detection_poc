@@ -168,8 +168,9 @@ def main():
     if len(df):
         df = df[df.run >= NIGHT].reset_index(drop=True)
         extra = [{k: json.load(open(RUNS_DIR / r / "config.json"))["poc"][k]
-                  for k in ("coreset_size", "coreset_epochs", "score_sigma",
-                            "score_pool", "score_topk", "score_toppct")} for r in df.run]
+                  for k in ("coreset_size", "coreset_epochs", "augmentation", "aug_seed",
+                            "gray_split", "score_sigma", "score_pool", "score_topk",
+                            "score_toppct")} for r in df.run]
         df = pd.concat([df, pd.DataFrame(extra)], axis=1)
     df.to_csv(OUT / f"night_{NIGHT}_summary.csv", index=False)
     log(f"{time.strftime('%H:%M:%S')} | fine | summary -> night_{NIGHT}_summary.csv")
