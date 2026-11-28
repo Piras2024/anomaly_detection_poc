@@ -14,7 +14,8 @@ orientation, registered crop, square resize (the prep-time rule's owner).
 Every bank carries its bank recipe — the prep-time rule
 its data was prepared under plus its fit parameters (backbone, layers, tiling,
 rotation, geometry, crop, tile pad, framing pipeline version, coreset size +
-epoch cap) — stored as the bank meta alongside the post-fit counters;
+epoch cap, augmentation policy + seed, gray-zone split) — stored as the bank
+meta alongside the post-fit counters;
 `load_bank(expected_recipe=...)` completeness-checks the saved recipe and
 compares it field by field, so a bank can never be scored with mismatched prep
 or fit knobs.
@@ -314,13 +315,15 @@ RECIPE_KEYS = frozenset({
     "backbone", "layers", "tiling", "rotation", "input_size", "tile_size", "tile_stride",
     "crop_mode", "crop_margin_px", "crop_side", "tile_pad_px", "pipeline_version",
     "coreset_size", "coreset_epochs",
+    "augmentation", "aug_seed", "gray_split",
 })
 
 
 def bank_recipe(backbone, layers, tiling, rotation, input_size=None, tile_size=None,
                 tile_stride=None, crop_mode=None, crop_margin_px=None, crop_side=None,
                 tile_pad_px=None, pipeline_version=None, coreset_size=CORESET_SIZE,
-                coreset_epochs=CORESET_EPOCHS):
+                coreset_epochs=CORESET_EPOCHS, augmentation="none", aug_seed=0,
+                gray_split="none"):
     """Build the bank recipe: the complete identity of a memory bank.
 
     One flat dict holding the prep-time rule the training data was prepared
@@ -328,13 +331,18 @@ def bank_recipe(backbone, layers, tiling, rotation, input_size=None, tile_size=N
     global entries, tile size + stride for tiled ones — crop mode + crop
     margin + resolved crop side at fit time, tile pad for tiled entries,
     framing pipeline version) plus the fit parameters (absolute coreset size
-    + epoch cap of the sequential builder). Every value is explicit; keys that
-    do not apply to the entry are stored as null, never dropped, so one schema
-    serves every entry and the completeness check keeps treating null as a
-    legitimate value (two banks with the same recipe stay interchangeable).
-    Only the framing pipeline version defaults, from framing.PIPELINE_VERSION.
-    crop_side is None when the entry uses content-mode or no crop; tiled
-    entries carry rotation=False (no rotation-registered scoring)."""
+    + epoch cap of the sequential builder; the fit-time view policy and the
+    seed its draws derive from — augmentation "none" | "geo" | "geo_photo";
+    the gray-zone split that shaped the training set — "none" | "tag").
+    Every value is explicit; keys that do not apply to the entry are stored
+    as null, never dropped, so one schema serves every entry and the
+    completeness check keeps treating null as a legitimate value (two banks
+    with the same recipe stay interchangeable). Only the framing pipeline
+    version defaults, from framing.PIPELINE_VERSION. crop_side is None when
+    the entry uses content-mode or no crop; tiled entries carry
+    rotation=False (no rotation-registered scoring); aug_seed is null while
+    augmentation is "none" (no views are drawn) and the integer seed
+    otherwise — the policy name and the gray split are never null."""
     return {
         "backbone": backbone,
         "layers": list(layers),
@@ -350,6 +358,9 @@ def bank_recipe(backbone, layers, tiling, rotation, input_size=None, tile_size=N
         "pipeline_version": PIPELINE_VERSION if pipeline_version is None else pipeline_version,
         "coreset_size": coreset_size,
         "coreset_epochs": coreset_epochs,
+        "augmentation": augmentation,
+        "aug_seed": aug_seed if augmentation != "none" else None,
+        "gray_split": gray_split,
     }
 
 
