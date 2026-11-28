@@ -45,8 +45,10 @@ def test_geo_view_preserves_shape_and_dtype():
 
 def test_same_inputs_and_seed_give_bit_identical_output():
     arr = patterned_array()
-    outs = {augment_view(arr, "geo", seed).tobytes() for seed in (5, 5, 6)}
-    assert len(outs) == 2
+    outs = set()
+    for policy in ("geo", "geo_photo"):
+        outs |= {augment_view(arr, policy, seed).tobytes() for seed in (5, 5, 6)}
+    assert len(outs) == 4
 
 
 def test_unknown_policy_is_rejected_by_name():
@@ -101,3 +103,26 @@ def test_geo_flip_varies_across_seeds():
         d = (delta - ref + 180.0) % 360.0 - 180.0
         sides.add(abs(d) > 90.0)  # mirrored views (flips) alongside proper rotations
     assert sides == {True, False}
+
+
+def test_geo_photo_stays_in_range_and_differs_from_input():
+    bright = np.full((32, 32), 255, dtype=np.uint8)
+    dark = np.full((32, 32), 0, dtype=np.uint8)
+    mid = np.full((32, 32), 128, dtype=np.uint8)
+    for seed in (7, 11):
+        out = augment_view(bright, "geo_photo", seed)
+        assert out.min() > 128  # clipped, never wrapped around to dark values
+        assert augment_view(dark, "geo_photo", seed).max() < 128
+        photo = augment_view(mid, "geo_photo", seed)
+        assert np.any(photo != mid)
+        assert photo.dtype == np.uint8 and photo.shape == mid.shape
+
+
+def test_geo_photo_shares_the_geometric_draws_with_geo():
+    arr = np.full((64, 64), 10, dtype=np.uint8)
+    arr[26:37, 46:57] = 255  # big marker: its core survives the photo chain
+    for seed in (3, 17, 29):
+        angle_geo = blob_angle(augment_view(arr, "geo", seed), 150, 256)
+        angle_photo = blob_angle(augment_view(arr, "geo_photo", seed), 150, 256)
+        gap = (angle_photo - angle_geo + 180.0) % 360.0 - 180.0
+        assert abs(gap) < 4.0

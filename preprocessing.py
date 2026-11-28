@@ -41,6 +41,11 @@ from PIL import Image, ImageFilter
 from framing import FRAME_H, FRAME_W, crop_of, load_aligned
 
 VIEW_POLICIES = ("geo", "geo_photo")
+VIEW_BRIGHTNESS = 0.10
+VIEW_CONTRAST = 0.10
+VIEW_GAMMA = (0.8, 1.25)
+VIEW_NOISE_SIGMA = 0.02
+VIEW_BLUR_SIGMA = 1.0
 
 
 def _background_fill(arr):
@@ -74,8 +79,13 @@ def augment_view(arr, policy, seed):
     "geo" draws, in order from the derived seed: rotation uniform over the
     full 0-360 circle (bicubic about the array center, warped-out areas filled
     with the image's own background median) and a flip uniform over
-    {none, horizontal, vertical}. Policy "geo_photo" adds the same-draw
-    photometric pass at the study's fixed ranges. Unknown policy names are
+    {none, horizontal, vertical}. Policy "geo_photo" continues the same draws
+    with the photometric pass at the study's fixed ranges, drawn in order:
+    brightness factor uniform in 1 ± VIEW_BRIGHTNESS, contrast factor uniform
+    in 1 ± VIEW_CONTRAST (linear about the view's own mean), gamma uniform in
+    VIEW_GAMMA, Gaussian noise sigma uniform in [0, VIEW_NOISE_SIGMA of the
+    8-bit range] and blur sigma uniform in [0, VIEW_BLUR_SIGMA] px. Identical
+    inputs and seed give bit-identical outputs; unknown policy names are
     rejected loudly.
     """
     if policy not in VIEW_POLICIES:
@@ -90,6 +100,22 @@ def augment_view(arr, policy, seed):
         img = img.transpose(Image.FLIP_LEFT_RIGHT)
     elif flip == 2:
         img = img.transpose(Image.FLIP_TOP_BOTTOM)
+    if policy == "geo_photo":
+        brightness = rng.uniform(1.0 - VIEW_BRIGHTNESS, 1.0 + VIEW_BRIGHTNESS)
+        contrast = rng.uniform(1.0 - VIEW_CONTRAST, 1.0 + VIEW_CONTRAST)
+        gamma = rng.uniform(VIEW_GAMMA[0], VIEW_GAMMA[1])
+        noise_sigma = rng.uniform(0.0, VIEW_NOISE_SIGMA * 255.0)
+        blur_sigma = rng.uniform(0.0, VIEW_BLUR_SIGMA)
+        x = np.asarray(img).astype(np.float64)
+        x = x * brightness
+        mean = x.mean()
+        x = (x - mean) * contrast + mean
+        x = 255.0 * (np.clip(x, 0.0, 255.0) / 255.0) ** gamma
+        x = x + rng.normal(0.0, noise_sigma, x.shape)
+        x = np.clip(x, 0.0, 255.0)
+        img = Image.fromarray(x.astype(np.uint8), mode="L")
+        if blur_sigma > 0.0:
+            img = img.filter(ImageFilter.GaussianBlur(radius=float(blur_sigma)))
     return np.asarray(img)
 
 
