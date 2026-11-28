@@ -41,7 +41,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from evaluation import evaluate_run
+from evaluation import evaluate_run, tail_metrics, val_good_scores
 import framing
 import intake
 from patchcore import (
@@ -302,6 +302,16 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
     res = pd.DataFrame(out_rows)
     res.to_csv(run_dir / "scores.csv", index=False)
 
+    # Good-score tails (spec "Tail metrics"): train-good scored post-fit
+    # through the same seam (one extra pass over the train set — accepted
+    # cost), validation-good already a by-product of threshold setting. The
+    # train scores stay out of scores.csv/res — the tail lives in metrics.json.
+    train_good = score_rows(train_rows, root, extractor, bank, cfg, poc)
+    tail = {f"train_good_{k}": v for k, v in tail_metrics(
+        [r["score"] for r in train_good]).items()}
+    tail.update({f"val_good_{k}": v for k, v in tail_metrics(
+        val_good_scores(res)).items()})
+
     if keep_maps and recs.get("test"):
         test_recs = recs["test"]
         if len(test_recs) > keep_maps:
@@ -315,7 +325,8 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
         with open(run_dir / "maps_index.json", "w") as f:
             json.dump([r["row"].rel_path for r in map_recs], f)
 
-    metrics = {"condition": condition, "config": name, **evaluate_run(res, poc.fpr_target)}
+    metrics = {"condition": condition, "config": name, **evaluate_run(res, poc.fpr_target),
+               **tail}
     with open(run_dir / "metrics.json", "w") as f:
         json.dump(metrics, f, indent=2)
 
