@@ -57,3 +57,55 @@ def test_tail_verdicts_carry_arm_and_control_values():
     assert observed == {"train_good_p99": 14.0, "train_good_max": 20.0,
                         "val_good_p99": 15.0, "val_good_max": 21.0}
     assert v["tail"]["train_good_max"]["control"] == 21.0
+
+
+def test_tail_equal_to_control_is_not_a_demonstrated_reduction():
+    # "lower tail" is strict: a tail at the control's value demonstrates nothing
+    v = acceptance_verdict(metrics(train_good_p99=15.0), control())
+    assert v["tail"]["train_good_p99"]["verdict"] == "FAIL"
+    assert v["accepted"] is False
+
+
+def test_one_worse_tail_fails_the_whole_arm():
+    v = acceptance_verdict(metrics(val_good_max=22.5), control())
+    assert v["tail"]["val_good_max"]["verdict"] == "FAIL"
+    assert v["tail"]["train_good_p99"]["verdict"] == "PASS"
+    assert v["accepted"] is False
+
+
+def test_go_no_go_gate_fails_the_arm_even_with_lower_tails():
+    # non-inferiority is a gate: a bank that drifts AUROC below 0.95 is not
+    # saved by a better tail (criteria fail independently, no masking)
+    v = acceptance_verdict(metrics(auroc=0.9499), control())
+    assert v["non_inferiority"]["auroc"]["verdict"] == "FAIL"
+    assert v["tail"]["val_good_p99"]["verdict"] == "PASS"
+    assert v["accepted"] is False
+
+
+def test_recall_gate_fails_the_arm_independently():
+    v = acceptance_verdict(metrics(recall_sgrossatura=0.8999), control())
+    assert v["non_inferiority"]["recall_sgrossatura"]["verdict"] == "FAIL"
+    assert v["accepted"] is False
+
+
+def test_missing_tail_keys_raise_loudly():
+    bare = {k: v for k, v in metrics().items() if not k.startswith("train_good")}
+    with raises(ValueError, match="train_good"):
+        acceptance_verdict(bare, control())
+    bare_control = {k: v for k, v in control().items() if not k.startswith("val_good")}
+    with raises(ValueError, match="val_good"):
+        acceptance_verdict(metrics(), bare_control)
+
+
+def test_condition_winner_picks_the_first_passing_arm_in_order():
+    verdicts = {
+        "H geo": {"accepted": False},
+        "H geo_photo": {"accepted": True},
+        "H gray geo": {"accepted": True},
+    }
+    assert condition_winner(verdicts) == "H geo_photo"
+
+
+def test_condition_winner_is_none_when_no_arm_passes():
+    assert condition_winner({"H geo": {"accepted": False}}) is None
+    assert condition_winner({}) is None
