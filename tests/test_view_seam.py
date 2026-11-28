@@ -66,3 +66,38 @@ def test_geo_fill_is_the_image_own_background_median():
         for sy, sx in corners:  # warped-out regions: 200 (the image's own bg), never 0
             assert np.all(out[sy, sx] == 200)
         assert np.any(out != arr)
+
+
+def chirality_fixture():
+    arr = np.full((64, 64), 10, dtype=np.uint8)
+    arr[31:34, 49:52] = 255  # marker A, due right of the center
+    arr[13:16, 31:34] = 120  # marker B, due above it
+    return arr
+
+
+def blob_angle(out, lo, hi, side=64):
+    rr, cc = np.nonzero((out >= lo) & (out <= hi))
+    return np.degrees(np.arctan2(rr.mean() - side / 2, cc.mean() - side / 2)) % 360.0
+
+
+def chirality(arr):
+    delta = (blob_angle(arr, 80, 160) - blob_angle(arr, 200, 256)) % 360.0
+    return delta
+
+
+def test_geo_rotation_covers_the_full_circle():
+    arr = chirality_fixture()
+    angles = [blob_angle(augment_view(arr, "geo", s), 200, 256) for s in range(32)]
+    gaps = np.diff(sorted(angles), append=sorted(angles)[0] + 360.0)
+    assert gaps.max() < 90.0  # uniform over 0-360, not a restricted arc
+
+
+def test_geo_flip_varies_across_seeds():
+    arr = chirality_fixture()
+    ref = chirality(arr)
+    sides = set()
+    for seed in range(32):
+        delta = chirality(augment_view(arr, "geo", seed))
+        d = (delta - ref + 180.0) % 360.0 - 180.0
+        sides.add(abs(d) > 90.0)  # mirrored views (flips) alongside proper rotations
+    assert sides == {True, False}
