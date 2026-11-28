@@ -6,6 +6,7 @@ Uso (dalla root del repo, dentro tmux):
     python night_run.py                  # forate, poi non_forate
     python night_run.py non_forate       # solo le condizioni indicate, in ordine
     python night_run.py forate:G         # solo il blocco G di forate (day run)
+    python night_run.py forate:H         # solo il blocco fattoriale di forate
 
 Importabile senza effetti collaterali: il parsing di argv, la lettura del
 manifest, il loop dei run e il riepilogo vivono in main() (stesso contratto
@@ -70,6 +71,65 @@ PLAN = [
     ("F seq16k e50 1696", seq(16384, 50), [g("c4g1696", 1696)]),
 ]
 
+# ---- matrice fattoriale (spec "Experiment matrix") --------------------------
+# {training-set: baseline | gray-split} × {augmentation: none | geo | geo_photo}
+# per condizione, ai knob congelati dei gemelli (sequential 8192×5, nessuno
+# sweep). Le celle none-baseline sono i gemelli notturni esistenti (forate c6,
+# non_forate c4g1024), riusati come controllo e mai ri-girati; i 5 bracci nuovi
+# per condizione vivono in factorial_plan() perché i design sono il design del
+# gemello di quella condizione (le entry del piano statico non sanno la
+# condizione). Un aug_seed di studio fisso alimenta tutti i bracci augmentati.
+AUG_SEED = 42
+
+TWIN = {"forate": g("c6", 768, L12), "non_forate": g("c4g1024", 1024)}
+
+# suffisso label, augmentation, gray_split, suffisso config, suffisso controllo:
+# ogni braccio augmentato è giudicato contro il none col suo stesso training set
+# (il gemello per i bracci baseline, il braccio gray none per i gray-split)
+FACTORIAL_ARMS = (
+    ("geo",            "geo",       "none", "geo",          ""),
+    ("geo_photo",      "geo_photo", "none", "geophoto",     ""),
+    ("gray none",      "none",      "tag",  "gray",         ""),
+    ("gray geo",       "geo",       "tag",  "graygeo",      "gray"),
+    ("gray geo_photo", "geo_photo", "tag",  "graygeophoto", "gray"),
+)
+
+FACTORIAL_BLOCK = "H"
+
+
+def factorial_plan(condition):
+    """I 5 bracci fattoriali nuovi di una condizione, come entry (label, poc,
+    design) in ordine di piano: {baseline | gray-split} × {geo | geo_photo}
+    più il braccio gray none. I poc sono i knob congelati dei gemelli
+    (seq 8192×5) con la sola policy del braccio (augmentation/aug_seed/
+    gray_split); i design sono il design del gemello della condizione,
+    rinominato per braccio (il gemello stesso è il controllo riusato, mai
+    ri-girato). Una condizione senza gemello esce con errore: la matrice è
+    definita solo per le condizioni dello studio."""
+    if condition not in TWIN:
+        raise SystemExit(f"condizione {condition!r} senza gemello notturno: la matrice "
+                         f"fattoriale è definita per {', '.join(sorted(TWIN))}")
+    twin = TWIN[condition]
+    entries = []
+    for label_suffix, augmentation, gray_split, suffix, _ in FACTORIAL_ARMS:
+        study = {"augmentation": augmentation, "gray_split": gray_split}
+        if augmentation != "none":
+            study["aug_seed"] = AUG_SEED
+        entries.append((f"{FACTORIAL_BLOCK} {label_suffix}", seq(8192, **study),
+                        [{**twin, "name": twin["name"] + suffix}]))
+    return entries
+
+
+def factorial_controls(condition):
+    """{config del braccio: config del controllo} per i bracci fattoriali di
+    una condizione: ogni braccio augmentato è giudicato contro il none col
+    suo stesso training set (il gemello riusato per i bracci baseline, il
+    braccio gray none per i gray-split); il braccio gray none contro il
+    gemello. Knob di fit identici per costruzione (frozen 8192×5)."""
+    name = TWIN[condition]["name"]
+    return {name + suffix: name + control_suffix
+            for _, _, _, suffix, control_suffix in FACTORIAL_ARMS}
+
 # nessun nuovo esperimento parte dopo quest'ora (quello in corso finisce)
 DEADLINE = (datetime.now() + timedelta(days=1)).replace(hour=8, minute=45, second=0, microsecond=0)
 
@@ -92,12 +152,21 @@ def block_of(label):
     return label.split(" ", 1)[0]
 
 
-def select_plan(plan, block):
+def select_plan(plan, block, condition=None):
     """Entry del piano per gli argomenti di una condizione: block None = tutto
     il piano (come oggi), altrimenti solo le entry del blocco, in ordine di
-    piano. Un blocco senza entry esce con errore invece di girare a vuoto."""
+    piano. Un blocco senza entry esce con errore invece di girare a vuoto.
+    Il blocco fattoriale non sta nel piano statico: le sue entry sono per
+    condizione (i design sono il design del gemello), quindi select_plan le
+    costruisce con factorial_plan(condition) — block None con condizione
+    appende i bracci fattoriali della condizione in coda."""
+    if block == FACTORIAL_BLOCK:
+        if condition is None:
+            raise SystemExit(f"il blocco {FACTORIAL_BLOCK} è per condizione: "
+                             f"usa 'condizione:{FACTORIAL_BLOCK}' (es. forate:{FACTORIAL_BLOCK})")
+        return factorial_plan(condition)
     if block is None:
-        return list(plan)
+        return list(plan) + (factorial_plan(condition) if condition is not None else [])
     entries = [item for item in plan if block_of(item[0]) == block]
     if not entries:
         blocks = list(dict.fromkeys(block_of(item[0]) for item in plan))
@@ -142,7 +211,7 @@ def main():
     log(f"night {NIGHT} | conditions {sel} | deadline {DEADLINE:%Y-%m-%d %H:%M}")
     for cond, block in conditions:
         log(f"{time.strftime('%H:%M:%S')} | ===== {tag(cond, block)} =====")
-        for label, poc, design in select_plan(PLAN, block):
+        for label, poc, design in select_plan(PLAN, block, cond):
             for entry in design:
                 head = f"{time.strftime('%H:%M:%S')} | {cond} | {label} | {entry['name']}"
                 if datetime.now() >= DEADLINE:
