@@ -4,7 +4,7 @@
 Same algorithm as the notebook it was extracted from (Roth et al., CVPR 2022):
 frozen ImageNet backbone -> concat patch embeddings from the configured layers
 (upsampled to a common grid) + 3x3 avg-pool neighborhood aggregation ->
-bounded patch pool (RAM guard) -> greedy farthest-point coreset -> memory bank.
+sequential coreset subsampling to the configured size -> memory bank.
 Test patches are scored by chunked exact k-NN distance to the bank.
 
 Grayscale input is replicated to 3 ImageNet-normalized channels (data are
@@ -13,11 +13,11 @@ preprocessing.load_frame — decode, canonical rotation to the bolt-hole
 orientation, registered crop, square resize (the prep-time rule's owner).
 Every bank carries its bank recipe — the prep-time rule
 its data was prepared under plus its fit parameters (backbone, layers, tiling,
-rotation, geometry, crop, tile pad, framing pipeline version, coreset mode,
-coreset size + epoch cap or ratio, pool seed, pool caps) — stored as the bank
-meta alongside the post-fit counters; `load_bank(expected_recipe=...)`
-completeness-checks the saved recipe and compares it field by field, so a bank
-can never be scored with mismatched prep or fit knobs.
+rotation, geometry, crop, tile pad, framing pipeline version, coreset size +
+epoch cap) — stored as the bank meta alongside the post-fit counters;
+`load_bank(expected_recipe=...)` completeness-checks the saved recipe and
+compares it field by field, so a bank can never be scored with mismatched prep
+or fit knobs.
 
 Import-safe: no module-level side effects (device query only). Call `set_seed`
 once from the entry point.
@@ -43,8 +43,7 @@ DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 MEAN = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
 STD = torch.tensor([0.229, 0.224, 0.225]).view(3, 1, 1)
 
-POOL_MAX_GPU, POOL_MAX_CPU = 500_000, 100_000
-CORESET_MODE, CORESET_SIZE, CORESET_EPOCHS = "fps", 4096, 5
+CORESET_SIZE, CORESET_EPOCHS = 4096, 5
 
 
 def set_seed(seed=42):
@@ -54,11 +53,6 @@ def set_seed(seed=42):
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
     torch.set_num_threads(max(1, os.cpu_count() or 1))
-
-
-def default_pool_max(pool_max_gpu=POOL_MAX_GPU, pool_max_cpu=POOL_MAX_CPU, device=None):
-    device = device or DEVICE
-    return pool_max_gpu if device.type == "cuda" else pool_max_cpu
 
 
 class PocImageDataset(Dataset):
@@ -168,24 +162,6 @@ def chunked_cdist_knn(a, b, k=1, chunk=4096):
     return best_d, best_i
 
 
-def pool_cap(feat_dim, pool_max, device=None, vram_fraction=0.45):
-    """Effective pool size: deterministic GPU memory guard.
-
-    Uses a fixed fraction of *total* device memory instead of free memory, so
-    the same card + feat_dim + pool_max always yield the same pool and a bank
-    key fully describes its content. Two caveats:
-    - fit only with an otherwise idle GPU: the fixed budget is not given back
-      if another process holds VRAM (banks are cached, so fits are rare);
-    - a different GPU model may resolve a different cap (recorded post-fit as
-      pool_patches in the bank meta)."""
-    device = device or DEVICE
-    if device.type != "cuda":
-        return pool_max
-    total_b = torch.cuda.get_device_properties(device).total_memory
-    cap = int((total_b * vram_fraction) // (4 * max(1, feat_dim)))
-    return max(4096, min(pool_max, cap))
-
-
 def _sq_dist_to_point(pool, a2, p):
     """Squared euclidean distance of every pool row from point `p` (one GEMV)."""
     return a2 - 2.0 * (pool @ p) + (p * p).sum()
@@ -194,30 +170,12 @@ def _sq_dist_to_point(pool, a2, p):
 def _row_sq_norms(pool, chunk=16384):
     """Row-wise squared norms, chunked so the temporary is chunk*D bytes
     (one pool-sized copy at chunk rows) instead of a second full pool copy
-    from `pool * pool` — the OOM at pool_max_gpu=1e6 x D=1536."""
+    from `pool * pool` — the OOM at a 1e6-row pool x D=1536."""
     a2 = torch.empty(pool.shape[0], device=pool.device, dtype=pool.dtype)
     for i in range(0, pool.shape[0], chunk):
         c = pool[i:i + chunk]
         a2[i:i + chunk] = (c * c).sum(1)
     return a2
-
-
-def greedy_coreset(pool, ratio=0.1):
-    """Greedy farthest-point coreset (documented approximation of paper §3.2).
-
-    Selection runs entirely on squared distances (sqrt is monotone: argmax and
-    min-updates pick the same points) against one point at a time via GEMV,
-    instead of chunked cdist — same result, far fewer kernel launches."""
-    n_sel = max(1, int(pool.shape[0] * ratio))
-    a2 = _row_sq_norms(pool)
-    start = int(_sq_dist_to_point(pool, a2, pool.mean(0)).argmax())
-    sel = [start]
-    d2 = _sq_dist_to_point(pool, a2, pool[start])
-    for _ in tqdm(range(n_sel - 1), desc="coreset", leave=False):
-        j = int(d2.argmax())
-        sel.append(j)
-        d2 = torch.minimum(d2, _sq_dist_to_point(pool, a2, pool[j]))
-    return pool[torch.tensor(sel)]
 
 
 SEQ_CHUNK = 4096  # replace phase: patches per NN GEMM (chunk x coreset_size fp32 block)
@@ -286,14 +244,14 @@ class _SeqState:
 
 
 def sequential_coreset(batches, recipe, device=None, chunk=SEQ_CHUNK):
-    """Sequential coreset building (arXiv 2501.09579 §IV), the seam both fit
-    paths feed: per-batch patch-feature tensors in, bank + finalized meta out —
-    no loader, extractor, tile or dataset awareness. Fill phase appends patches
-    in stream order until the bank reaches recipe["coreset_size"]; replace phase
-    then swaps the lower-index member of the bank's closest pair whenever a
-    patch is strictly farther (fp32, no epsilon) than that pair — bank content
-    is a pure function of the stream and the recipe (no seeded RNG, no
-    GPU-dependent pool cap). The dense fp32 pairwise matrix (|M|² — why
+    """Sequential coreset building (arXiv 2501.09579 §IV), the fit path's
+    builder seam: per-batch patch-feature tensors in, bank + finalized meta
+    out — no loader, extractor, tile or dataset awareness. Fill phase appends
+    patches in stream order until the bank reaches recipe["coreset_size"];
+    replace phase then swaps the lower-index member of the bank's closest pair
+    whenever a patch is strictly farther (fp32, no epsilon) than that pair —
+    bank content is a pure function of the stream and the recipe (no seeded
+    RNG). The dense fp32 pairwise matrix (|M|² — why
     coreset_size is an absolute cap) is built once at fill, the replaced row
     recomputed with one GEMV and rescanned; passes repeat until a
     zero-replacement epoch, capped at recipe["coreset_epochs"]. The replace
@@ -301,7 +259,7 @@ def sequential_coreset(batches, recipe, device=None, chunk=SEQ_CHUNK):
     the same order as one patch at a time, a host sync only per replacement;
     `chunk` is a speed/memory knob, not part of the recipe. Returns the
     recipe as given plus the post-fit counters (bank_patches, patches_seen,
-    replacements, epochs_run — deliberately not the FPS pool-counter names)."""
+    replacements, epochs_run)."""
     device = device or DEVICE
     size = max(1, int(recipe["coreset_size"]))
     chunk = max(1, int(chunk))
@@ -352,55 +310,31 @@ def sequential_coreset(batches, recipe, device=None, chunk=SEQ_CHUNK):
     return bank[:filled], meta
 
 
-def finalize_pool(pool_feats, recipe, pool_budget, device=None):
-    """Finalize a patch pool into a coreset bank: concatenate the per-sample
-    pooled features, cap to the pool budget and greedy-coreset it (ratio from
-    the recipe); returns the bank tensor and the finalized meta — the recipe
-    stored as the bank meta plus the post-fit counters. Shared by both fit
-    paths (global loader and tiled pool)."""
-    device = device or DEVICE
-    if device.type == "cuda" and pool_feats:
-        torch.cuda.empty_cache()
-    pool = torch.from_numpy(np.concatenate(pool_feats)[:pool_budget].astype(np.float32)).to(device)
-    bank = greedy_coreset(pool, ratio=recipe["coreset_ratio"])
-    meta = {**recipe, "pool_patches": int(pool.shape[0]), "bank_patches": int(bank.shape[0])}
-    print("memory bank:", meta)
-    return bank, meta
-
-
 RECIPE_KEYS = frozenset({
     "backbone", "layers", "tiling", "rotation", "input_size", "tile_size", "tile_stride",
     "crop_mode", "crop_margin_px", "crop_side", "tile_pad_px", "pipeline_version",
-    "coreset_mode", "coreset_size", "coreset_epochs",
-    "coreset_ratio", "pool_seed", "pool_max_gpu", "pool_max_cpu", "vram_fraction",
+    "coreset_size", "coreset_epochs",
 })
 
 
 def bank_recipe(backbone, layers, tiling, rotation, input_size=None, tile_size=None,
                 tile_stride=None, crop_mode=None, crop_margin_px=None, crop_side=None,
-                tile_pad_px=None, pipeline_version=None, coreset_mode=CORESET_MODE,
-                coreset_size=CORESET_SIZE, coreset_epochs=CORESET_EPOCHS, coreset_ratio=0.1,
-                pool_seed=0, pool_max_gpu=POOL_MAX_GPU, pool_max_cpu=POOL_MAX_CPU,
-                vram_fraction=0.45):
+                tile_pad_px=None, pipeline_version=None, coreset_size=CORESET_SIZE,
+                coreset_epochs=CORESET_EPOCHS):
     """Build the bank recipe: the complete identity of a memory bank.
 
     One flat dict holding the prep-time rule the training data was prepared
     under (backbone, layers, tiling, rotation, geometry — input size for
     global entries, tile size + stride for tiled ones — crop mode + crop
     margin + resolved crop side at fit time, tile pad for tiled entries,
-    framing pipeline version) plus the fit parameters (coreset mode; absolute
-    coreset size + epoch cap for sequential fits; coreset ratio, pool seed,
-    GPU/CPU pool caps and VRAM fraction for the FPS pool path). Every value is
-    explicit; keys that do not apply to the coreset mode are stored as null,
-    never dropped, so one schema serves both modes and the completeness check
-    keeps treating null as a legitimate value (sequential banks null the pool
-    knobs, FPS banks null size + epochs — two banks with the same recipe stay
-    interchangeable and a sequential bank can never be silently loaded where
-    an FPS bank was expected). Only the framing pipeline version defaults,
-    from framing.PIPELINE_VERSION. crop_side is None when the entry uses
-    content-mode or no crop; tiled entries carry rotation=False (no
-    rotation-registered scoring)."""
-    fps = coreset_mode == "fps"
+    framing pipeline version) plus the fit parameters (absolute coreset size
+    + epoch cap of the sequential builder). Every value is explicit; keys that
+    do not apply to the entry are stored as null, never dropped, so one schema
+    serves every entry and the completeness check keeps treating null as a
+    legitimate value (two banks with the same recipe stay interchangeable).
+    Only the framing pipeline version defaults, from framing.PIPELINE_VERSION.
+    crop_side is None when the entry uses content-mode or no crop; tiled
+    entries carry rotation=False (no rotation-registered scoring)."""
     return {
         "backbone": backbone,
         "layers": list(layers),
@@ -414,14 +348,8 @@ def bank_recipe(backbone, layers, tiling, rotation, input_size=None, tile_size=N
         "crop_side": crop_side,
         "tile_pad_px": tile_pad_px,
         "pipeline_version": PIPELINE_VERSION if pipeline_version is None else pipeline_version,
-        "coreset_mode": coreset_mode,
-        "coreset_size": None if fps else coreset_size,
-        "coreset_epochs": None if fps else coreset_epochs,
-        "coreset_ratio": coreset_ratio if fps else None,
-        "pool_seed": pool_seed if fps else None,
-        "pool_max_gpu": pool_max_gpu if fps else None,
-        "pool_max_cpu": pool_max_cpu if fps else None,
-        "vram_fraction": vram_fraction if fps else None,
+        "coreset_size": coreset_size,
+        "coreset_epochs": coreset_epochs,
     }
 
 
@@ -463,46 +391,27 @@ class MemoryBank:
         self.meta = {}
 
     @torch.no_grad()
-    def fit(self, extractor, loader, pool_max=POOL_MAX_CPU, *, recipe):
-        """Fit the memory bank from `loader`, dispatched on the recipe's
-        coreset mode.
+    def fit(self, extractor, loader, *, recipe):
+        """Fit the memory bank from `loader` with the sequential builder.
 
         The bank recipe (bank_recipe output) is required and becomes the bank
-        meta, adding only the post-fit derived counters. FPS keeps the pool +
-        random per-image sampling + greedy farthest-point path (ratio, pool
-        seed and pool caps from the recipe); sequential streams the extracted
-        patch batches straight through the builder seam — no patch pool ever
-        exists, so the pool seed and caps are skipped entirely and bank
-        content is a deterministic function of the manifest-ordered data and
-        the recipe. The builder replays the stream once per epoch, so each
-        epoch re-runs loader -> extractor (_FeatureStream) instead of holding
-        every patch in host memory; cuDNN is pinned deterministic for the fit
-        so the passes agree bit for bit."""
-        if recipe["coreset_mode"] == "sequential":
-            # cuDNN may pick nondeterministic kernels; each epoch re-extracts,
-            # so the passes must agree bit for bit for the bank to be a pure
-            # function of data + recipe.
-            flags = torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark
-            torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = True, False
-            try:
-                stream = _FeatureStream(extractor, loader, self.device)
-                self.bank, self.meta = sequential_coreset(stream, recipe, self.device)
-            finally:
-                torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = flags
-            return self
-        rng = np.random.default_rng(recipe["pool_seed"])
-        feats, pool_eff = [], None
-        for x, _ in tqdm(loader, desc="patch features", leave=False):
-            f = extractor(x.to(self.device))
-            B, D, h, w = f.shape
-            f = f.permute(0, 2, 3, 1).reshape(B, h * w, D).cpu().numpy()
-            if pool_eff is None:
-                pool_eff = pool_cap(D, pool_max, self.device, recipe["vram_fraction"])
-            k = max(1, min(h * w, pool_eff // max(1, len(loader.dataset))))
-            for j in range(B):
-                idx = rng.choice(h * w, size=min(k, h * w), replace=False)
-                feats.append(f[j, idx])
-        self.bank, self.meta = finalize_pool(feats, recipe, pool_eff, self.device)
+        meta, adding only the post-fit derived counters. The extracted patch
+        batches stream straight through the builder seam — no patch pool ever
+        exists, and bank content is a deterministic function of the
+        manifest-ordered data and the recipe. The builder replays the stream
+        once per epoch, so each epoch re-runs loader -> extractor
+        (_FeatureStream) instead of holding every patch in host memory; cuDNN
+        is pinned deterministic for the fit so the passes agree bit for bit."""
+        # cuDNN may pick nondeterministic kernels; each epoch re-extracts,
+        # so the passes must agree bit for bit for the bank to be a pure
+        # function of data + recipe.
+        flags = torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark
+        torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = True, False
+        try:
+            stream = _FeatureStream(extractor, loader, self.device)
+            self.bank, self.meta = sequential_coreset(stream, recipe, self.device)
+        finally:
+            torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = flags
         return self
 
     @torch.no_grad()

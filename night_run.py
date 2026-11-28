@@ -31,7 +31,7 @@ OUT = ROOT / "poc_output"
 RUNS_DIR = OUT / "runs"
 BANKS_DIR = OUT / "banks"
 
-POC = PocConfig(crop_margin_px=120, pool_max_gpu=2_000_000, vram_fraction=0.85)
+POC = PocConfig(crop_margin_px=120)
 
 L23, L12 = ("layer2", "layer3"), ("layer1", "layer2")
 def g(name, size, layers=L23, rotation=False):
@@ -42,12 +42,9 @@ CORE = [g("c5", 448), g("c6", 768, L12), g("c4g1024", 1024)]
 BASE = POC
 
 def seq(size, epochs=5, **kw):
-    return dataclasses.replace(BASE, coreset_mode="sequential",
-                               coreset_size=size, coreset_epochs=epochs, **kw)
+    return dataclasses.replace(BASE, coreset_size=size, coreset_epochs=epochs, **kw)
 
 PLAN = [
-    # A — riferimento FPS (bank in cache se nomi/recipe invariati)
-    ("A fps",             BASE,           CORE + [g("c5r", 448, rotation=True)]),
     # B — sweep dimensione del bank sequential (16k: matrice ~1.07 GB)
     ("B seq4k",           seq(4096),      CORE),
     ("B seq8k",           seq(8192),      CORE),
@@ -56,8 +53,6 @@ PLAN = [
     ("C seq8k e10",       seq(8192, 10),  [g("c5", 448), g("c4g1024", 1024)]),
     # D — risoluzione / difetti piccoli (c4g1696 e5 = riferimento per il blocco F)
     ("D seq8k hi-res",    seq(8192),      [g("c4g1696", 1696), g("c6g1024", 1024, L12)]),
-    ("D fps tiling",      BASE,           [{"name": "c4", "layers": L23, "crop": True, "rotation": False,
-                                            "tiling": True, "tile_size": 512, "tile_stride": 384}]),
     # E — smoothing: solo scoring, riusa i bank del blocco B seq8k
     ("E seq8k sigma2",    seq(8192, score_sigma=2.0), CORE),
     # G — punteggi robusti al rumore (pooling della mappa, solo rescoring):
@@ -173,7 +168,7 @@ def main():
     if len(df):
         df = df[df.run >= NIGHT].reset_index(drop=True)
         extra = [{k: json.load(open(RUNS_DIR / r / "config.json"))["poc"][k]
-                  for k in ("coreset_mode", "coreset_size", "coreset_epochs", "score_sigma",
+                  for k in ("coreset_size", "coreset_epochs", "score_sigma",
                             "score_pool", "score_topk", "score_toppct")} for r in df.run]
         df = pd.concat([df, pd.DataFrame(extra)], axis=1)
     df.to_csv(OUT / f"night_{NIGHT}_summary.csv", index=False)
