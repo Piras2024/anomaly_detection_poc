@@ -61,10 +61,31 @@ Testing Decisions); codebase map `/tmp/kilo/prep-grid-notes/codebase-map.md`
 
 **Blocked by:** None.
 
-**Status:** claimed
+**Status:** resolved
 
-- [ ] Registry table of names + parameter constants beside `load_frame`
-- [ ] `prep_variant` keyword with none-path bit-for-bit identity
-- [ ] flatfield / clahe / flatbg / lanczos as pure stateless steps in the seam
-- [ ] Unknown name fails loudly listing allowed values
-- [ ] `tests/test_prep_variants.py` + full suite green on CPU
+- [x] Registry table of names + parameter constants beside `load_frame`
+- [x] `prep_variant` keyword with none-path bit-for-bit identity
+- [x] flatfield / clahe / flatbg / lanczos as pure stateless steps in the seam
+- [x] Unknown name fails loudly listing allowed values
+- [x] `tests/test_prep_variants.py` + full suite green on CPU
+
+## Answer
+
+`preprocessing.py` gained the `PREP_VARIANTS` registry (ordered name →
+parameter-constant dict: flatfield `sigma: 60.0`, clahe `clip_limit: 2.0,
+tile_grid: (8, 8)`, flatbg/lanczos/none empty) and a `_PREP_STEPS` dispatch the
+registry drives; `load_frame` widened by one `prep_variant="none"` keyword with
+the fixed composition decode → rotation → crop → variant → square resize, the
+none path staying byte-identical to the old code. The four variants are pure
+stateless steps at native crop resolution; unknown names raise a loud
+`ValueError` listing `list(PREP_VARIANTS)`. Commit `5ef9dc7` on
+`pg/01-seam-variants`, merged as `a666647` into `prep-grid`; suite at the merge
+310 passed / 2 failed — the 2 known pre-existing night-plan failures
+(test_night_block_filter g-block-last, test_night_merged_sweep frozen-plan),
+unrelated. Deviations to remember: (a) CLAHE's clip_limit 2.0 follows the
+OpenCV convention (2× mean tile bin height), hand-rolled on numpy, no
+scikit-image; (b) test thresholds were calibrated empirically (flatfield
+89-LSB gradient → 14 ptp; CLAHE tested on a mid-band texture since a two-level
+synthetic is provably CLAHE-identity); (c) ticket 02 must extend both
+`PREP_VARIANTS` and `_PREP_STEPS` and update the registry test's pinned name
+tuple.
