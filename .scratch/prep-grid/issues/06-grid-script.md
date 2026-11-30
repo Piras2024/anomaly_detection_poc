@@ -60,7 +60,7 @@ departs from the reuse precedent on purpose"); map
 
 **Blocked by:** 03, 04.
 
-**Status:** open
+**Status:** claimed
 
 - [ ] Standalone no-args script, both conditions in order, twins as anchors from cache
 - [ ] Six arms on the frozen night PocConfig, per-variant renamed designs
