@@ -1,6 +1,6 @@
 # 02: split_consistency.ipynb — resplit knobs, assignment CSVs, the 6 runs
 
-**Status:** ready-for-agent
+**Status:** resolved
 **Blocked by:** 01 (intake resplit function + distinct-resplits helper).
 
 **What to build:** the new root-level notebook `split_consistency.ipynb`, in the
@@ -79,3 +79,27 @@ ticket 03).
   multi-view rescoring; running the 6 runs.
 
 ## Answer
+
+Branch `spc/02-notebook-harness`, commits 362adbd (claim) + 8a1a239 (notebook); merge
+split-consistency already up to date. 18 cells: header → imports → knobs → load+framing
+→ resplit/audit (forate, non_forate, CSVs+counts) → runs section (helpers + 6 run cells,
+one run_design call each, `free_vram` after every run — night_run's convention). Suite on
+this worktree: 304 passed, 0 failed. CPU cells (header→resplits→CSVs) executed end-to-end
+in the MAIN checkout with the env python: both seed-42 anchor asserts PASS, assignments
+CSVs written for every used seed, counts printed per condition per seed — forate: anchor
+473/213, s1 450/236, s2 499/187, s5 449/237 (the 50-image tray enters val); non_forate:
+anchor 601/362, s1 704/259, s2 671/292, s3 755/208. GPU run cells not executed (no GPU),
+structurally validated against runner.validate_design + the run_design signature.
+
+One deviation (documented in the notebook, section 2): the ticket's seed-42 sanity fact
+holds only in PREP tray order. The greedy at seed 42 does NOT reproduce the on-disk
+split over the loaded manifest's own row order — poc_output/manifest.csv is the
+restore_manifest walk order, not the prep order the original greedy ran in (verified:
+sorted tray-name order reproduces both conditions' on-disk val sets exactly). The
+notebook therefore feeds the seam `PREP`, the loaded manifest sorted by
+(condition, tray, rel_path), making seed 42 the true anchor; the run cells consume the
+resplit manifests in that same deterministic order (bank hashes are order-insensitive:
+sorted train lists). Side effect worth knowing for ticket 03: forate's nominal seed 3
+collided twice and advanced to 5 (draws at 1, 2, 5), so run names are c6s1/c6s2/c6s5
+and CSVs are split_assignments_seed{1,2,3,5}.csv (seed 3 = non_forate only, seed 5 =
+forate only).
