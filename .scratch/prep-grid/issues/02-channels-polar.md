@@ -49,10 +49,31 @@ channels arm widens a contract", Testing Decisions); map
 
 **Blocked by:** 01.
 
-**Status:** claimed
+**Status:** resolved
 
-- [ ] channels variant: (gray, CLAHE, |Sobel|) stack, per-channel resize, contract widening
-- [ ] polar512 variant: 512×512 unwrap replacing crop+resize, radius→row ordering
-- [ ] Loud failure on missing measurements for polar
-- [ ] Registry constants pinned for the Sobel convention and polar grid
-- [ ] Tests + full suite green on CPU
+- [x] channels variant: (gray, CLAHE, |Sobel|) stack, per-channel resize, contract widening
+- [x] polar512 variant: 512×512 unwrap replacing crop+resize, radius→row ordering
+- [x] Loud failure on missing measurements for polar
+- [x] Registry constants pinned for the Sobel convention and polar grid
+- [x] Tests + full suite green on CPU
+
+## Answer
+
+`preprocessing.py` gained the `channels` variant — (grayscale, CLAHE, |Sobel|)
+stack built at native crop resolution, then per-channel bilinear resize to the
+square, with `sobel_scale = 0.25` as the named registry constant so a
+full-scale step edge maps to exactly 255 (clip-then-truncate) — and the
+`polar512` variant — `scipy.ndimage.map_coordinates(order=1)` unwrap of the
+decoded full frame, row 0 = the measured piece center, rows = radius
+`crop_w/2 · i/511` outward, columns = angle; it replaces the crop+resize pair
+entirely and ignores `resize`. Missing bbox or missing crop raise loud
+`ValueError`s naming the missing measurement. Merged as `48bbfdb` into
+`prep-grid` (commits `aa8bb2d` + `2ad4dc7` on `pg/02-channels-polar`); suite
+322 passed, 2 failed — the two known pre-existing night-plan baseline failures.
+Two deviations worth remembering: (a) polar samples past the frame bounds clamp
+to the frame edge (`map_coordinates` `mode="nearest"`, documented in the
+registry — the spec left sampling-past-bounds unpinned and "never black"
+applies to warps, not coordinate sampling); (b) the synthetic-disc ring-band
+assertions carry a ±1 LSB tolerance under the study's clip-then-truncate
+convention. Consumers still replicate gray — the expand-to-3 tails are ticket
+04's.
