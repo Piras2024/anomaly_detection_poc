@@ -46,8 +46,8 @@ map `/tmp/kilo/prep-grid-notes/codebase-map.md` §2; pitfalls
 
 **Status:** claimed
 
-- [ ] `PocConfig.prep_variant` default "none" + study-values check from the registry
-- [ ] `bank_recipe`/`RECIPE_KEYS`/`runner.run` call-site threading
-- [ ] Both pinned test files updated; round-trip/mismatch/cache-path cases
-- [ ] Default-pin + unknown-variant runner tests
-- [ ] Full suite green on CPU
+- [x] `PocConfig.prep_variant` default "none" + study-values check from the registry
+- [x] `bank_recipe`/`RECIPE_KEYS`/`runner.run` call-site threading
+- [x] Both pinned test files updated; round-trip/mismatch/cache-path cases
+- [x] Default-pin + unknown-variant runner tests
+- [x] Full suite green on CPU
