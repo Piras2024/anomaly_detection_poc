@@ -343,7 +343,7 @@ RECIPE_KEYS = frozenset({
     "backbone", "layers", "tiling", "rotation", "input_size", "tile_size", "tile_stride",
     "crop_mode", "crop_margin_px", "crop_side", "tile_pad_px", "pipeline_version",
     "coreset_size", "coreset_epochs",
-    "augmentation", "aug_seed", "gray_split",
+    "augmentation", "aug_seed", "gray_split", "prep_variant",
 })
 
 # The retired FPS-coreset keys (spec "FPS mode deleted outright"): a recipe or
@@ -360,7 +360,7 @@ def bank_recipe(backbone, layers, tiling, rotation, input_size=None, tile_size=N
                 tile_stride=None, crop_mode=None, crop_margin_px=None, crop_side=None,
                 tile_pad_px=None, pipeline_version=None, coreset_size=CORESET_SIZE,
                 coreset_epochs=CORESET_EPOCHS, augmentation="none", aug_seed=0,
-                gray_split="none", **extra):
+                gray_split="none", prep_variant="none", **extra):
     """Build the bank recipe: the complete identity of a memory bank.
 
     One flat dict holding the prep-time rule the training data was prepared
@@ -370,18 +370,19 @@ def bank_recipe(backbone, layers, tiling, rotation, input_size=None, tile_size=N
     framing pipeline version) plus the fit parameters (absolute coreset size
     + epoch cap of the sequential builder; the fit-time view policy and the
     seed its draws derive from — augmentation "none" | "geo" | "geo_photo";
-    the gray-zone split that shaped the training set — "none" | "tag").
-    Every value is explicit; keys that do not apply to the entry are stored
-    as null, never dropped, so one schema serves every entry and the
-    completeness check keeps treating null as a legitimate value (two banks
-    with the same recipe stay interchangeable). Only the framing pipeline
-    version defaults, from framing.PIPELINE_VERSION. crop_side is None when
-    the entry uses content-mode or no crop; tiled entries carry
-    rotation=False (no rotation-registered scoring); aug_seed is null while
-    augmentation is "none" (no views are drawn) and the integer seed
-    otherwise — the policy name and the gray split are never null. A call
-    still naming a retired FPS key raises, naming it: FPS mode was removed
-    (use sequential)."""
+    the gray-zone split that shaped the training set — "none" | "tag"; the
+    prep-time image variant the crops were prepared under — a registered
+    preprocessing.PREP_VARIANTS name). Every value is explicit; keys that do
+    not apply to the entry are stored as null, never dropped, so one schema
+    serves every entry and the completeness check keeps treating null as a
+    legitimate value (two banks with the same recipe stay interchangeable).
+    Only the framing pipeline version defaults, from framing.PIPELINE_VERSION.
+    crop_side is None when the entry uses content-mode or no crop; tiled
+    entries carry rotation=False (no rotation-registered scoring); aug_seed
+    is null while augmentation is "none" (no views are drawn) and the
+    integer seed otherwise — the policy name, the gray split and the
+    prep variant are never null. A call still naming a retired FPS key
+    raises, naming it: FPS mode was removed (use sequential)."""
     retired = sorted(RETIRED_FPS_KEYS & set(extra))
     if retired:
         raise ValueError(f"retired FPS recipe key(s) {', '.join(retired)}: FPS mode "
@@ -406,6 +407,7 @@ def bank_recipe(backbone, layers, tiling, rotation, input_size=None, tile_size=N
         "augmentation": augmentation,
         "aug_seed": aug_seed if augmentation != "none" else None,
         "gray_split": gray_split,
+        "prep_variant": prep_variant,
     }
 
 

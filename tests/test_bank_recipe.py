@@ -55,18 +55,19 @@ def test_recipe_builder_explicit_values_round_trip():
     r = bank_recipe(backbone="resnet50", layers=("layer2",), tiling=True, rotation=False,
                     tile_size=256, tile_stride=128, tile_pad_px=100, crop_mode="fixed",
                     crop_margin_px=220, crop_side=900, pipeline_version=7, coreset_size=8192,
-                    coreset_epochs=2, augmentation="geo", aug_seed=7, gray_split="tag")
+                    coreset_epochs=2, augmentation="geo", aug_seed=7, gray_split="tag",
+                    prep_variant="clahe")
     assert r == {"backbone": "resnet50", "layers": ["layer2"], "tiling": True,
                  "rotation": False, "input_size": None, "tile_size": 256, "tile_stride": 128,
                  "crop_mode": "fixed", "crop_margin_px": 220, "crop_side": 900,
                  "tile_pad_px": 100, "pipeline_version": 7, "coreset_size": 8192,
                  "coreset_epochs": 2, "augmentation": "geo", "aug_seed": 7,
-                 "gray_split": "tag"}
+                 "gray_split": "tag", "prep_variant": "clahe"}
 
 
 def test_recipe_builder_exports_key_set():
     assert isinstance(RECIPE_KEYS, frozenset)
-    assert len(RECIPE_KEYS) == 17
+    assert len(RECIPE_KEYS) == 18
     r = bank_recipe(backbone="b", layers=[], tiling=False, rotation=False)
     assert set(r) == RECIPE_KEYS
 
@@ -115,6 +116,19 @@ def test_recipe_builder_stores_aug_seed_as_explicit_null_when_no_views_are_drawn
     assert photo["aug_seed"] == 7
 
 
+def test_recipe_builder_stores_prep_variant_always_as_a_string():
+    # the prep-time variant name joins the recipe next to the augmentation
+    # policy and the gray split: a plain string, default "none", never null
+    # (unlike aug_seed there is no "not applicable" state — every bank was
+    # prepared under a named rule)
+    r = bank_recipe(backbone="b", layers=[], tiling=False, rotation=False)
+    assert r["prep_variant"] == "none"
+    assert isinstance(r["prep_variant"], str)
+    clahe = bank_recipe(backbone="b", layers=[], tiling=False, rotation=False,
+                        prep_variant="clahe")
+    assert clahe["prep_variant"] == "clahe"
+
+
 def test_recipe_builder_defaults_pipeline_version_from_framing():
     assert bank_recipe(backbone="b", layers=[], tiling=False, rotation=False)["pipeline_version"] \
         == framing.PIPELINE_VERSION
@@ -126,7 +140,7 @@ def test_load_bank_rejects_incomplete_saved_meta():
     bank.meta = {k: v for k, v in bank.meta.items()
                  if k not in {"rotation", "crop_mode", "crop_side", "tile_pad_px",
                               "pipeline_version", "coreset_size", "coreset_epochs",
-                              "augmentation", "aug_seed", "gray_split"}}
+                              "augmentation", "aug_seed", "gray_split", "prep_variant"}}
     with tempfile.TemporaryDirectory() as d:
         p = Path(d) / "partial_bank.pt"
         save_bank(bank, p)
@@ -134,7 +148,7 @@ def test_load_bank_rejects_incomplete_saved_meta():
             load_bank(p, device=CPU, expected_recipe=global_recipe())
         msg = str(e.value)
     for key in ("crop_mode", "crop_side", "tile_pad_px", "pipeline_version", "coreset_size",
-                "coreset_epochs", "augmentation", "aug_seed", "gray_split"):
+                "coreset_epochs", "augmentation", "aug_seed", "gray_split", "prep_variant"):
         assert key in msg
 
 
@@ -171,6 +185,25 @@ def test_load_bank_mismatch_names_the_new_fields_and_instructs_refit():
         msg = str(e.value)
     for key in ("augmentation", "aug_seed", "gray_split"):
         assert key in msg
+    assert "got" in msg and "expected" in msg
+    assert "refit" in msg
+
+
+def test_load_bank_drifted_prep_variant_names_the_field_and_instructs_refit():
+    # a bank prepared under one prep-time variant can never be loaded where
+    # another was expected: the mismatch error names the drifted
+    # prep_variant field with got/expected values and ends with the refit
+    # instruction.
+    recipe = global_recipe()
+    bank = MemoryBank(device=CPU).fit(FakeExtractor(), feature_loader(), recipe=recipe)
+    other = global_recipe(prep_variant="clahe")
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "bank.pt"
+        save_bank(bank, p)
+        with raises(ValueError, match="prep_variant") as e:
+            load_bank(p, device=CPU, expected_recipe=other)
+        msg = str(e.value)
+    assert f"prep_variant: got {recipe['prep_variant']!r}, expected 'clahe'" in msg
     assert "got" in msg and "expected" in msg
     assert "refit" in msg
 

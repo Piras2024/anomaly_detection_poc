@@ -53,6 +53,11 @@ def test_study_defaults_pin_the_augmentation_and_split_knobs():
     assert defaults.gray_split == "none"
 
 
+def test_study_defaults_pin_the_prep_variant_knob():
+    defaults = runner.PocConfig()
+    assert defaults.prep_variant == "none"
+
+
 def test_default_run_fits_a_sequential_bank():
     with tempfile.TemporaryDirectory() as d:
         _, _, banks, run_dir = run_once(d, "global", GLOBAL_CFG)
@@ -136,6 +141,33 @@ def test_run_recipe_carries_the_study_augmentation_and_split_keys():
         assert recipe["gray_split"] == "none"
 
 
+def test_run_recipe_carries_the_study_prep_variant():
+    study = poc(prep_variant="flatfield")
+    with tempfile.TemporaryDirectory() as d:
+        _, _, _, run_dir = run_once(d, "global", GLOBAL_CFG, poc=study)
+        cfg_json = saved_config(run_dir)
+        recipe = cfg_json["recipe"]
+        assert recipe["prep_variant"] == "flatfield"
+        assert cfg_json["poc"]["prep_variant"] == "flatfield"
+    # default study: the recipe names the plain prep rule
+    with tempfile.TemporaryDirectory() as d:
+        _, _, _, run_dir = run_once(d, "global", GLOBAL_CFG)
+        recipe = saved_config(run_dir)["recipe"]
+        assert recipe["prep_variant"] == "none"
+
+
+def test_changed_prep_variant_resolves_to_a_new_bank_path():
+    with tempfile.TemporaryDirectory() as d:
+        _, _, banks, none_dir = run_once(d, "global", GLOBAL_CFG, run_name="none")
+        _, _, _, variant_dir = run_once(d, "global", GLOBAL_CFG,
+                                        poc=poc(prep_variant="flatfield"),
+                                        run_name="variant")
+        none_bank = saved_config(none_dir)["bank"]
+        variant_bank = saved_config(variant_dir)["bank"]
+        assert none_bank != variant_bank
+        assert len(list(banks.glob("*.pt"))) == 2
+
+
 def test_unknown_augmentation_or_gray_split_fail_before_any_run_dir():
     design = [{"name": "g", **GLOBAL_CFG}]
     with tempfile.TemporaryDirectory() as d:
@@ -154,6 +186,21 @@ def test_unknown_augmentation_or_gray_split_fail_before_any_run_dir():
         assert not runs_dir.exists()
 
 
+def test_unknown_prep_variant_fails_before_any_run_dir():
+    # the prep-time variant is a study constant like the augmentation policy:
+    # an unknown name fails loudly naming the value and listing the allowed
+    # ones (from the preprocessing registry), before any run dir exists
+    design = [{"name": "g", **GLOBAL_CFG}]
+    with tempfile.TemporaryDirectory() as d:
+        runs_dir = Path(d) / "runs"
+        with raises(ValueError, match="unknown prep_variant") as e:
+            runner.run_design(design, "forate", None, {}, root=d,
+                              banks_dir=Path(d) / "banks", runs_dir=runs_dir,
+                              poc=poc(prep_variant="sepia"))
+        assert "flatfield" in str(e.value)  # allowed names from PREP_VARIANTS
+        assert not runs_dir.exists()
+
+
 def test_unknown_study_values_fail_before_run_dir_in_run():
     with tempfile.TemporaryDirectory() as d:
         with raises(ValueError, match="unknown augmentation"):
@@ -163,6 +210,13 @@ def test_unknown_study_values_fail_before_run_dir_in_run():
     with tempfile.TemporaryDirectory() as d:
         with raises(ValueError, match="unknown gray_split"):
             run_once(d, "global", GLOBAL_CFG, poc=poc(gray_split="random"))
+        assert not (Path(d) / "banks").exists()
+        assert not (Path(d) / "run").exists()
+    with tempfile.TemporaryDirectory() as d:
+        with raises(ValueError, match="unknown prep_variant") as e:
+            run_once(d, "global", GLOBAL_CFG, poc=poc(prep_variant="sepia"))
+        # the allowed names come from the preprocessing registry (single source)
+        assert "flatfield" in str(e.value)
         assert not (Path(d) / "banks").exists()
         assert not (Path(d) / "run").exists()
 
