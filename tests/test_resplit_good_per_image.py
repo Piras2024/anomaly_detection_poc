@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Per-image resplit tests: CPU only, synthetic framing-augmented DataFrames
+"""Image draw tests: CPU only, synthetic framing-augmented DataFrames
 in the test_split_resplit fixture style (no files, no GPU) — the direct twin
 of that module, the unit of randomization the only difference.
 
@@ -169,6 +169,18 @@ def test_gray_and_excluded_rows_untouched():
             pd.testing.assert_frame_equal(resplit[passthrough], man[passthrough])  # every column
 
 
+def test_in_poc_good_outside_train_val_passes_through_undrawn():
+    man = tiny_good_manifest("piccola", {"G_A": 30, "G_B": 30})
+    straggler = row("piccola/G_QA/00060.png", "piccola", "good", "excluded", "G_QA")
+    man = pd.concat([man, pd.DataFrame([straggler])], ignore_index=True)
+    resplit = intake.resplit_good_per_image(man, "piccola", 1, 0.9)
+    picked = resplit[resplit.rel_path == "piccola/G_QA/00060.png"]
+    pd.testing.assert_frame_equal(
+        picked, man[man.rel_path == "piccola/G_QA/00060.png"])  # every column, untouched
+    good = resplit[resplit.in_poc & (resplit.subset == "good")]
+    assert (good.split == "val").sum() == 54  # round(60 * 0.9): the straggler not counted
+
+
 def test_conservation_rows_columns_and_only_condition_good_changed():
     man = replica_manifest()
     for cond, pinned in (("forate", 686), ("non_forate", 963)):
@@ -225,7 +237,7 @@ def test_val_good_below_50_raises():
         intake.resplit_good_per_image(man, "piccola", 1, 0.1)
     except AssertionError as e:  # explicit: mini_pytest.raises can't see a no-raise block
         raised = str(e)
-    assert raised is not None, "per-image resplit completed below the val-good floor"
+    assert raised is not None, "image draw completed below the val-good floor"
     assert "6" in raised and "50" in raised  # observed count and minimum, loud
     intake.resplit_good_per_image(man, "piccola", 1, 0.9)  # round(54): above the floor, no raise
 
@@ -239,7 +251,7 @@ def test_off_spec_good_count_trips_the_pinned_assert():
         intake.resplit_good_per_image(man, "forate", 1, VAL_FRAC)
     except AssertionError as e:  # explicit: mini_pytest.raises can't see a no-raise block
         raised = str(e)
-    assert raised is not None, "per-image resplit completed on an off-spec manifest"
+    assert raised is not None, "image draw completed on an off-spec manifest"
     assert "687" in raised  # the observed count is named, loud
     intake.resplit_good_per_image(man, "non_forate", 1, VAL_FRAC)  # the pin is per condition
 
