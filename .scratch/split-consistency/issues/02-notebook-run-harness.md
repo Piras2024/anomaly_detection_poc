@@ -1,6 +1,6 @@
 # 02: split_consistency.ipynb — resplit knobs, assignment CSVs, the 6 runs
 
-**Status:** ready-for-agent
+**Status:** claimed
 **Blocked by:** 01 (intake resplit function + distinct-resplits helper).
 
 **What to build:** the new root-level notebook `split_consistency.ipynb`, in the
