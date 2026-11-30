@@ -57,9 +57,45 @@ Full suite green via
 
 **Blocked by:** None (can start immediately).
 
-**Status:** claimed
+**Status:** resolved
 
-- [ ] `intake.resplit_good_per_image(manifest, condition, seed, val_frac)` — pure, per-image, seed-deterministic, order-independent
-- [ ] Loud asserts: row count, pinned good counts, only-good-changed, val-good floor
-- [ ] `tests/test_resplit_good_per_image.py` covers all spec cases black-box through `split_rows`
-- [ ] Full suite green on CPU
+- [x] `intake.resplit_good_per_image(manifest, condition, seed, val_frac)` — pure, per-image, seed-deterministic, order-independent
+- [x] Loud asserts: row count, pinned good counts, only-good-changed, val-good floor
+- [x] `tests/test_resplit_good_per_image.py` covers all spec cases black-box through `split_rows`
+- [x] Full suite green on CPU
+
+## Answer
+
+Landed on `pcis/01-per-image-seam` (based on `patchcore-image-split` @ 867d374;
+merge of the integration tip before resolution: "Already up to date").
+
+- `intake.py`: `resplit_good_per_image(manifest, condition, seed, val_frac)` after
+  `distinct_resplits` — the per-image twin of `resplit_good_by_tray`. Drawable pool =
+  the condition's in-POC good rows currently marked train/val (on the real manifest,
+  all of them), sorted by rel_path (stable) before one `random.Random(seed)` shuffle;
+  first `round(n_good * val_frac)` to val, rest to train; frame-clipped good counted
+  and drawn like prep counted them. Pure copy, no I/O, input never mutated. Loud
+  asserts in the by_tray register: row count, per-condition good count pinned at
+  `RESPLIT_GOOD_COUNTS`, every non-good split value identical, and the val-good
+  guard at `RESPLIT_MIN_VAL_GOOD`. Module docstring gained the twin sentence.
+- `tests/test_resplit_good_per_image.py`: 10 black-box tests through `intake.split_rows`,
+  fixture copied from `tests/test_split_resplit.py` (same replica at the pinned counts):
+  determinism/purity/copy, per-image unit (a tray straddles, in marks and in buckets),
+  size conservation at `val_frac = 213/686` (exactly 473 train / 213 val marks, seeds 1 and 42),
+  no scrap in val, gray+excluded rows byte-identical on every column, row/column
+  conservation + only-the-condition's-good changed, frame-clipped good ride the draw and
+  never reach training, guard raises naming observed and minimum, off-spec count trips the
+  pin (687 named, per-condition), order independence (shuffled input rows → identical
+  assignment by rel_path).
+- Guard message, exact: `per-image resplit val-good for {condition}: observed {n}, minimum
+  50 — below it the 5% quantile degenerates`.
+- Suite: `/home/matteopiras/miniconda3/envs/anomaly-poc/bin/python tests/mini_pytest.py tests`
+  → **346 passed, 2 failed**; the 2 failures (`test_night_block_filter.py
+  ::test_g_block_sits_after_e_and_is_the_last_static_block`,
+  `test_night_merged_sweep.py::test_merged_plan_is_a_small_frozen_knob_sweep`) were
+  reproduced on the clean base commit 867d374 before any edit — pre-existing, unrelated
+  to intake. New file: 10 passed, 0 failed. TDD: red first (10 × AttributeError), then
+  green on the first implementation run.
+
+Commits: `f60cb0b` "per-image split seam: resplit_good_per_image + tests (ticket 01)";
+resolution commit follows this one.
