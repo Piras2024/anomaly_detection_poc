@@ -41,8 +41,18 @@ between val and test by source condition x defect tag, borderline unchanged —
 ending in the loud bucket-count asserts so a routing mistake fails at build
 time instead of silently skewing the experiment.
 
+resplit_good_by_tray(manifest, condition, seed) redraws one condition's
+good in-POC train/val split for the split-consistency study: whole trays
+reshuffled with the original greedy-20% protocol — the read-side copy of the
+write-side assign_split (prepare_dataset.py:66), the seed the only
+difference — while scrap, gray, excluded rows and every column pass through
+untouched; distinct_resplits(manifest, condition, seeds, anchor) draws the
+requested seeds and advances a colliding seed by 1 until every val-tray
+assignment is pairwise distinct and distinct from the anchor's.
+
 Read-side only: the two manifest writers stay frozen and keep their own
 column lists by design."""
+import random
 import re
 import warnings
 from pathlib import Path
@@ -266,3 +276,111 @@ def build_merged_manifest(manifest, seed=42):
         f"merged bucket counts off spec: observed {observed_counts}, "
         f"expected {MERGED_EXPECTED_COUNTS}")
     return merged
+
+
+# Loud-assert pins for the resplit (spec, verified on the real manifest): the
+# in-POC good rows per real condition the greedy must find (the
+# MERGED_VAL_GOOD precedent — a drifted dataset fails here, loudly) and the
+# val-good floor under which the 5% quantile degenerates (the guard applies
+# to every condition, pinned or not).
+RESPLIT_GOOD_COUNTS = {"forate": 686, "non_forate": 963}
+
+RESPLIT_MIN_VAL_GOOD = 50
+
+_RESPLIT_MAX_SEED_ADVANCE = 1000
+
+
+def resplit_good_by_tray(manifest, condition, seed):
+    """The split-consistency study's resplit: the good in-POC rows of ONE
+    condition redrawn between train and val by reshuffling whole trays with
+    the original greedy-20% protocol — the read-side copy of the write-side
+    assign_split (prepare_dataset.py:66, frozen), the seed the only
+    difference. Trays in first-appearance order are shuffled with
+    random.Random(seed) and join val while the accumulated good count is
+    below int(n_good * 0.2) at the moment the tray is considered (val may
+    overshoot; frame-clipped good participate in the count exactly as prep
+    counted them — split_rows re-excludes them from train at read time, that
+    exclusion stays intact downstream). Everything else passes through
+    untouched: no scrap is ever moved to val (scrap stays in test under every
+    seed), gray and qa-excluded rows and every column are copied through
+    unmodified.
+
+    Pure and deterministic from (rows, seed): no I/O, no globals, the input
+    manifest never mutated; returns a full manifest COPY with the split
+    column rewritten on the condition's good rows only. Ends with the loud
+    asserts (merged-builder style): row count preserved (nothing created,
+    nothing lost), per-condition good count conserved at the pinned
+    RESPLIT_GOOD_COUNTS for the two real conditions, only good rows changed
+    (every non-good split value identical), and the guard — the resplit's
+    val-good count must reach RESPLIT_MIN_VAL_GOOD or the function raises
+    (below it the 5% quantile degenerates)."""
+    resplit = manifest.copy()
+    is_good = (resplit.condition == condition) & resplit.in_poc & (resplit.subset == "good")
+    good = resplit[is_good]
+    trays = good.tray.unique().tolist()  # first-appearance order, the write side's order
+    rnd = random.Random(seed)
+    rnd.shuffle(trays)
+    target = int(len(good) * 0.2)
+    val_trays, acc = set(), 0
+    for t in trays:
+        if acc < target:
+            val_trays.add(t)
+            acc += int((good.tray == t).sum())
+    resplit.loc[is_good, "split"] = ["val" if t in val_trays else "train" for t in good.tray]
+
+    assert len(resplit) == len(manifest), (
+        f"resplit changed the row count for {condition}: {len(resplit)} vs {len(manifest)}")
+    if condition in RESPLIT_GOOD_COUNTS:
+        n_good = int(is_good.sum())
+        expected = RESPLIT_GOOD_COUNTS[condition]
+        assert n_good == expected, (
+            f"resplit good count for {condition}: observed {n_good}, expected {expected} "
+            f"(pinned per-condition good counts: {RESPLIT_GOOD_COUNTS})")
+    untouched = ~is_good
+    assert (resplit.loc[untouched, "split"].to_numpy()
+            == manifest.loc[untouched, "split"].to_numpy()).all(), (
+        f"resplit changed a non-good row's split for {condition}")
+    val_good = int(good.tray.isin(val_trays).sum())
+    assert val_good >= RESPLIT_MIN_VAL_GOOD, (
+        f"resplit val-good for {condition}: observed {val_good}, minimum "
+        f"{RESPLIT_MIN_VAL_GOOD} — below it the 5% quantile degenerates")
+    return resplit
+
+
+def _val_tray_set(resplit, condition):
+    """A resplit's assignment identity for one condition: the set of trays
+    holding that condition's val good."""
+    good = resplit[(resplit.condition == condition) & (resplit.subset == "good")]
+    return set(good[good.split == "val"].tray)
+
+
+def distinct_resplits(manifest, condition, seeds=(1, 2, 3), anchor=42):
+    """The study's resplit draws, made pairwise distinct: per requested seed,
+    the seed actually used and its resplit manifest, as tuples in requested
+    order (what the notebook needs without re-deriving). The val-tray
+    assignments must be pairwise distinct AND distinct from the anchor seed's
+    (the notebook checks the three new draws against the seed-42 original —
+    a parity of greedy can hand different seeds the same val-tray set); on
+    collision the colliding seed advances by 1 and recomputes until distinct —
+    deterministic and documented. A degenerate tray structure (e.g. a single
+    good tray, where every seed draws the same val tray) exhausts the search
+    and fails loudly after _RESPLIT_MAX_SEED_ADVANCE advances instead of
+    hanging."""
+    anchor_trays = _val_tray_set(resplit_good_by_tray(manifest, condition, anchor), condition)
+    seen, out = [anchor_trays], []
+    for requested in seeds:
+        seed = requested
+        for _ in range(_RESPLIT_MAX_SEED_ADVANCE):
+            resplit = resplit_good_by_tray(manifest, condition, seed)
+            trays = _val_tray_set(resplit, condition)
+            if trays not in seen:
+                break
+            seed += 1
+        else:
+            raise AssertionError(
+                f"distinct_resplits for {condition}: no distinct val-tray assignment "
+                f"within {_RESPLIT_MAX_SEED_ADVANCE} seed advances (requested seeds "
+                f"{tuple(seeds)}, anchor {anchor})")
+        seen.append(trays)
+        out.append((seed, resplit))
+    return out

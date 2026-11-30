@@ -1,6 +1,6 @@
 # 01: intake resplit — pure whole-tray reshuffle of the good split
 
-**Status:** ready-for-agent
+**Status:** claimed
 **Blocked by:** None (can start immediately).
 
 **What to build:** `intake.py` gains the spec's single new seam — a pure read-side
