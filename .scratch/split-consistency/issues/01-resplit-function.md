@@ -1,6 +1,6 @@
 # 01: intake resplit — pure whole-tray reshuffle of the good split
 
-**Status:** ready-for-agent
+**Status:** resolved
 **Blocked by:** None (can start immediately).
 
 **What to build:** `intake.py` gains the spec's single new seam — a pure read-side
@@ -85,3 +85,17 @@ third condition (the pinned asserts only bind forate/non_forate).
   notebook (tickets 02–03); merged condition; augmentation/gray_split arms.
 
 ## Answer
+
+Branch `spc/01-resplit-function`, commit 7782019 (on top of 112c3d1; merged back with
+split-consistency, already up to date). Suite: 304 passed, 0 failed (294 baseline on
+this commit + 10 new in tests/test_split_resplit.py; the two pre-existing night_run
+failures do not reproduce in this worktree — same 294-test total, 0 failed here).
+Public names: `resplit_good_by_tray(manifest, condition, seed)` and
+`distinct_resplits(manifest, condition, seeds=(1, 2, 3), anchor=42)` returning
+`(used_seed, resplit_manifest)` tuples, plus constants `RESPLIT_GOOD_COUNTS`
+(forate 686 / non_forate 963), `RESPLIT_MIN_VAL_GOOD` = 50. Two documented
+additions beyond the letter of the ticket: a loud `AssertionError` (bounded at 1000
+advances) when a degenerate tray structure can never yield distinct val-tray sets,
+and hand-derived val-tray pins in the tests derived from the documented greedy on
+the fixture's tray order. Ruff: only the repo-wide pre-existing EXE001 shebang
+finding, none from the new code.
