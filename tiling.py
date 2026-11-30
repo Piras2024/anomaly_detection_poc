@@ -11,11 +11,9 @@ stitching, top-k image score, latency rule) lives behind the scoring seam:
 
 Import-safe: no module-level side effects.
 """
-import numpy as np
 import pandas as pd
-import torch
 
-from patchcore import MEAN, STD
+from patchcore import MEAN, STD, expand_to_3
 
 
 def tile_positions(H, W, ts, stride):
@@ -29,7 +27,7 @@ def tile_positions(H, W, ts, stride):
 
 
 def make_tile_tensor(tile, mean=None, std=None):
-    a = torch.from_numpy(tile.astype(np.float32) / 255.0).unsqueeze(0).repeat(3, 1, 1)
+    a = expand_to_3(tile)
     return ((a - (MEAN if mean is None else mean)) / (STD if std is None else std)).unsqueeze(0)
 
 
