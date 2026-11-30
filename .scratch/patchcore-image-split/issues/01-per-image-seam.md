@@ -99,3 +99,38 @@ merge of the integration tip before resolution: "Already up to date").
 
 Commits: `f60cb0b` "per-image split seam: resplit_good_per_image + tests (ticket 01)";
 resolution commit follows this one.
+
+## Comments
+
+Two-axis code review of the integration diff, dispositions (branch
+`pcis/05-review-fixes`):
+
+1. _Avoid_ drift — the phrase "per-image resplit" survived in prose against
+   the Image draw entry's _Avoid_ list. Fixed: the `resplit_good_per_image`
+   docstring now leads with the glossary term ("The image draw (the twin
+   experiment's per-image seam) …"), all four loud-assert messages moved to
+   the "image draw …" register, and the tests' module docstring + two
+   assert-help strings reworded. The greppable numbers stay loud (observed +
+   minimum 50); the seam identifier is glossary-sanctioned and unchanged. The
+   "Guard message, exact" line in the Answer above records the message as
+   landed then — left as history; the current guard reads `image draw
+   val-good for {condition}: observed {n}, minimum 50 — below it the 5%
+   quantile degenerates`.
+2. Untouched-assert strengthening — fixed: the asserted-untouched mask is now
+   `~drawable`, i.e. every row the seam did not redraw is asserted
+   byte-identical, closing the gap where a condition good in-POC row arriving
+   outside (train, val) (unreachable on the real manifest) was neither
+   redrawn nor asserted. New test
+   `test_in_poc_good_outside_train_val_passes_through_undrawn`: an in-POC
+   good row with split='excluded' passes through on every column and is not
+   counted into the draw (54 val, not 55).
+3. Extracting the four loud asserts into a helper shared with
+   `resplit_good_by_tray` — declined. The spec mandates the loud asserts
+   inline ("in stile merged-builder"), the documented pattern is asserts
+   ending the function at each site, the two sites' message vocabularies
+   intentionally differ, and a helper would hide the loudness for a
+   2-call-site saving. Decision, not an omission — no code change.
+
+Suite after 1+2: 347 passed, 2 failed (the two pre-existing night-plan
+failures). Commit: "review fixes: image-draw _Avoid_ drift,
+untouched-assert strengthening (code-review)".
