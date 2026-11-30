@@ -36,9 +36,19 @@ Implementation Decision "Preview notebook", stories 24-27); map
 
 **Blocked by:** 02.
 
-**Status:** claimed
+**Status:** resolved
 
-- [ ] Notebook imports seam + registry, zero duplicated prep logic
-- [ ] 4×3 samples per condition at seed 42, twin input sizes, polar at 512
-- [ ] Variant rows × example columns, channels composite
-- [ ] Executed on CPU; committed with outputs cleared
+- [x] Notebook imports seam + registry, zero duplicated prep logic
+- [x] 4×3 samples per condition at seed 42, twin input sizes, polar at 512
+- [x] Variant rows × example columns, channels composite
+- [x] Executed on CPU; committed with outputs cleared
+
+## Answer
+
+`prep_preview.ipynb` (13 cells, study style: title + module-role table, knobs cell, numbered sections) shows, per condition, one figure with variant rows in registry order (none anchor first) × 12 example columns grouped good|gray|scrap at seed 42 via `intake.split_rows` + `sample(random_state=42)`; twin input sizes 768/1024, polar native 512.
+The channels arm renders as a vertical filmstrip composite — gray/CLAHE/|Sobel| top→bottom — instead of three 1/3-width panels, unreadable at 768/1024 px; every panel is one `preprocessing.load_frame` call, zero duplicated prep logic.
+All 7 code cells executed on CPU with 0 errors on real data (one benign TqdmWarning from ipywidgets absence); committed with outputs cleared, executed snapshot at `/tmp/kilo/prep-grid-notes/prep_preview.executed.ipynb`.
+Merged as `ec7a181` into `prep-grid`; suite 325 passed / 2 failed (the known night-plan baseline failures).
+Deviations: `framing.ensure` runs against a temp copy of the shared `framing.csv` so the display-only notebook never writes into `poc_output`;
+scrap pool = val-scrap ∪ test bucket (the condition's complete scored-scrap set), good pool = train bucket;
+executed via the env's `jupyter execute` (nbclient) — the anomaly-poc env lacks nbconvert.

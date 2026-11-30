@@ -582,6 +582,7 @@ def main():
         df = df[df.run >= NIGHT].reset_index(drop=True)
         extra = [{k: json.load(open(RUNS_DIR / r / "config.json"))["poc"][k]
                   for k in ("coreset_size", "coreset_epochs", *POLICY_KNOBS,
+                            "prep_variant",
                             "score_sigma", "score_pool", "score_topk", "score_toppct",
                             "patch_num_neighbors")}
                  for r in df.run]
