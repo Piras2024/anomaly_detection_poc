@@ -44,10 +44,33 @@ map `/tmp/kilo/prep-grid-notes/codebase-map.md` §2; pitfalls
 
 **Blocked by:** 01.
 
-**Status:** claimed
+**Status:** resolved
 
-- [ ] `PocConfig.prep_variant` default "none" + study-values check from the registry
-- [ ] `bank_recipe`/`RECIPE_KEYS`/`runner.run` call-site threading
-- [ ] Both pinned test files updated; round-trip/mismatch/cache-path cases
-- [ ] Default-pin + unknown-variant runner tests
-- [ ] Full suite green on CPU
+- [x] `PocConfig.prep_variant` default "none" + study-values check from the registry
+- [x] `bank_recipe`/`RECIPE_KEYS`/`runner.run` call-site threading
+- [x] Both pinned test files updated; round-trip/mismatch/cache-path cases
+- [x] Default-pin + unknown-variant runner tests
+- [x] Full suite green on CPU
+
+## Answer
+
+- `prep_variant` joined the recipe seam: `runner.PocConfig.prep_variant`
+  (default `"none"`); `runner.check_study_values` validates it against the
+  preprocessing registry (single source of names) before any run dir exists;
+  `patchcore.bank_recipe` takes the kwarg and `RECIPE_KEYS` went 17 → 18;
+  `runner.run` threads `poc.prep_variant` into the builder call. The cache-key
+  change falls out of `runner.bank_path` — no change needed there.
+- The recipe-schema bump invalidates every cached bank exactly once: old metas
+  lack the key and fail the completeness check naming it; the missing-key
+  check was not made lenient for `prep_variant`. `night_run.py` untouched.
+- Pins/cases shipped: `tests/test_bank_recipe.py` (18 keys, round-trip,
+  drifted-variant load names the field + refit remedy),
+  `tests/test_bank_cache_path.py` (`prep_variant` in `CHANGED` changes the
+  hash, `set(CHANGED) == RECIPE_KEYS`), `tests/test_runner_coreset_mode.py`
+  (default pin, unknown variant fails before run dir, changed variant → new
+  bank path).
+- Suite on CPU: 317 passed, 2 failed — the two known pre-existing night-plan
+  baseline failures (`test_night_block_filter.py::test_g_block_sits_after_e_
+  and_is_the_last_static_block`,
+  `test_night_merged_sweep.py::test_merged_plan_is_a_small_frozen_knob_sweep`),
+  unrelated to this ticket.

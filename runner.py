@@ -61,6 +61,7 @@ from evaluation import (
 import framing
 import intake
 import plots
+import preprocessing
 from patchcore import (
     DEVICE,
     MemoryBank,
@@ -87,6 +88,7 @@ class PocConfig:
     augmentation: str = "none"     # fit-time view policy: none | geo | geo_photo
     aug_seed: int = 0              # seed the fit-time views derive from (unused when none)
     gray_split: str = "none"       # gray-zone split feeding training: none | tag
+    prep_variant: str = "none"     # prep-time image variant (preprocessing.PREP_VARIANTS)
     val_fraction: float = 0.2      # 80% good -> memory bank, 20% -> validation-good
     crop_margin_px: int = 220      # Lever 0 margin: jitter + defect radius at piece border
     crop_mode: str = "auto"        # auto | fixed | content
@@ -123,11 +125,11 @@ def check_fit_support(name, cfg, poc):
 
 
 def check_study_values(poc):
-    """Fail loudly on unknown study-level augmentation/gray-split policies, on
-    a study configuration still carrying a retired FPS key, and on an
-    augmentation policy without the integer seed its views draw from, before
-    any fitting work (the old mode-check style: name the value, list the
-    allowed ones)."""
+    """Fail loudly on unknown study-level augmentation/gray-split/prep-variant
+    policies, on a study configuration still carrying a retired FPS key, and
+    on an augmentation policy without the integer seed its views draw from,
+    before any fitting work (the old mode-check style: name the value, list
+    the allowed ones)."""
     retired = sorted(k for k in RETIRED_FPS_KEYS if hasattr(poc, k))
     if retired:
         raise ValueError(f"retired FPS study key(s) {', '.join(retired)}: "
@@ -138,6 +140,9 @@ def check_study_values(poc):
     if poc.gray_split not in GRAY_SPLITS:
         raise ValueError(f"unknown gray_split {poc.gray_split!r} "
                          f"(allowed: {list(GRAY_SPLITS)})")
+    if poc.prep_variant not in preprocessing.PREP_VARIANTS:
+        raise ValueError(f"unknown prep_variant {poc.prep_variant!r} "
+                         f"(allowed: {list(preprocessing.PREP_VARIANTS)})")
     if poc.augmentation != "none" and (not isinstance(poc.aug_seed, int)
                                        or isinstance(poc.aug_seed, bool)):
         raise ValueError(f"augmentation {poc.augmentation!r} draws its fit-time views "
@@ -331,7 +336,8 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
         input_size=cfg["input_size"], crop_mode=poc.crop_mode,
         crop_margin_px=poc.crop_margin_px, crop_side=crop_side,
         coreset_size=poc.coreset_size, coreset_epochs=poc.coreset_epochs,
-        augmentation=poc.augmentation, aug_seed=poc.aug_seed, gray_split=poc.gray_split)
+        augmentation=poc.augmentation, aug_seed=poc.aug_seed, gray_split=poc.gray_split,
+        prep_variant=poc.prep_variant)
     bp = bank_path(banks_dir, condition, name, train_rows.rel_path.tolist(), recipe)
     with open(run_dir / "config.json", "w") as f:
         json.dump({"condition": condition, "cfg_name": name, "config": cfg, "poc": asdict(poc),
