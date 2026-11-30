@@ -1,6 +1,6 @@
 # 03: the consistency table — new runs at 5% + seed-42 anchor rows
 
-**Status:** ready-for-agent
+**Status:** claimed
 **Blocked by:** 02 (notebook exists with knobs, resplits, CSVs and the 6 runs).
 
 **What to build:** the final table cell(s) at the bottom of
