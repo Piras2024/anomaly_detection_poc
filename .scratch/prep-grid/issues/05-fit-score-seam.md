@@ -30,10 +30,30 @@ seam"); map `/tmp/kilo/prep-grid-notes/codebase-map.md` §3, §6; pitfalls
 
 **Blocked by:** 03, 04.
 
-**Status:** claimed
+**Status:** resolved
 
-- [ ] Variant fit → distinct bank path + content
-- [ ] None-variant fit bit-identical end to end
-- [ ] Augmented × variant composition order pinned
-- [ ] Variant-bank scoring distinct through the seam
-- [ ] Full suite green on CPU
+- [x] Variant fit → distinct bank path + content
+- [x] None-variant fit bit-identical end to end
+- [x] Augmented × variant composition order pinned
+- [x] Variant-bank scoring distinct through the seam
+- [x] Full suite green on CPU
+
+## Answer
+
+Landed `tests/test_prep_fit_score_seam.py` (new file, 5 tests): variant fit →
+distinct bank path + content; none-variant fit bit-identical to the historical
+call shape (drift-simulated negative control); epoch-stream order pinned
+bit-exactly `load_frame(variant)` → `augment_view` → normalize; geo×flatfield
+fit 3-way distinct — views over prepared originals; variant-bank scoring
+distinct through `score_rows` with an independent block-feature oracle.
+Merged as `1b5de18` into `prep-grid` (ticket branch tip `de9719f`); suite
+334 passed / 2 failed — the 2 known pre-existing night-plan baseline failures
+(test_night_block_filter, test_night_merged_sweep). Test-mechanics deviations
+worth remembering: (a) FakePoc restated locally — importing `test_scoring_seam`
+from a file sorting before `test_runner_artifacts` breaks that file's
+ambient-device run on GPU boxes, so never import `test_scoring_seam` from
+earlier-sorting modules and never pin `scoring.DEVICE` at module level;
+(b) device pins scoped and restored per test; (c) `fit_bank` derives the loader
+variant from `recipe["prep_variant"]` (test-kit structural mirror of runner
+threading); (d) gradient-blob fixtures (the ramp is ~flatfield-invariant at
+σ=60 on 16-px fixtures, the blob supplies surviving structure).
