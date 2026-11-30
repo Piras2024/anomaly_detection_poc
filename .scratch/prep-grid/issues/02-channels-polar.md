@@ -77,3 +77,7 @@ applies to warps, not coordinate sampling); (b) the synthetic-disc ring-band
 assertions carry a ±1 LSB tolerance under the study's clip-then-truncate
 convention. Consumers still replicate gray — the expand-to-3 tails are ticket
 04's.
+
+## Comments
+
+- Code review (2026-11-30, integration branch) recorded two spec tensions for the record, no code change: (1) spec story 8 says '512×512 θ×r map' (angles × radii) while the Testing Decision says 'sampling is radius→row ordered from the center' — the spec self-contradicts; the implementation follows the Testing Decision (rows = radius from the center, columns = angle), pinned by tests. (2) The Sobel scale (sobel_scale 0.25) and polar's out-of-frame clamp (mode='nearest') live as registry constants per story 30 ('enumerable by tests') rather than in the spec text — spec story 20's 'written down in one place (this spec)' is satisfied by the registry being that one place for implementation constants.

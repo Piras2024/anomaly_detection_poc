@@ -71,3 +71,7 @@ both contracts); (b) `tiling.py`'s now-dead numpy/torch imports removed;
 e2e fit-seam pins; (d) the scoring-loader pin uses flatfield on a gradient
 fixture (observably separates banks: 0.2879 vs 0.7376) since CLAHE is identity
 on two-level synthetics.
+
+## Comments
+
+- Code review (2026-11-30) follow-up: the tiled scoring path also threads the bank's recipe prep_variant now (commit 69e7925, test_prep_fit_score_seam.py pin), closing the story-9 gap the ticket's deviation (a) had documented; variant × tiled scoring quality remains unexercised by the grid (its arms are global designs) — prep consistency is the pinned contract.

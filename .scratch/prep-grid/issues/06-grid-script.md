@@ -91,3 +91,7 @@ night-plan baseline failures). Deviations: (a) local `g()` defaults
 does (informational only; a pre-schema twin bank fails load-time completeness
 into an accepted explicit refit); (d) Δ-table prints only when the anchor run
 completed — failed runs log tracebacks and skip the table.
+
+## Comments
+
+- Code review (2026-11-30, integration branch) recorded, no code change: story 16's 'anchor served from cache (rescoring-only cost)' holds from the second night on — the first night pays one refit per anchor because the prep_variant recipe-key change invalidates every cached bank exactly once (spec-accepted under 'Recipe schema grows by one key'). Also: GLOSSARY's 'Anchor run' entry lists _Avoid: twin_; the review-pass reworded prep_grid.py prose to anchor language while keeping the twin design's config values factual — GLOSSARY itself stays untouched per spec Out of Scope. Review fixes landed in commit 69e7925: recipe derivation deduplicated into runner.bank_recipe_for (bank_precheck no longer re-derives it) and the Δ-table FPR columns renamed fpr_gonogo / fpr_0.05 (target-derived labels).
