@@ -1,0 +1,58 @@
+# 02: prep seam — channels + polar512 variants
+
+**What to build:** the two contract-touching variants in `preprocessing.py`,
+registered in the same module-level table ticket 01 created:
+
+- **channels**: the gray-replication tail's input becomes a real 3-channel
+  stack — (grayscale, CLAHE, absolute Sobel magnitude). Crop first (per the
+  fixed composition order), build the stack at native crop resolution, then
+  resize each channel to `resize` with the same resampling as today's path
+  (bilinear) and stack. Channel 0 must equal the grayscale input after the
+  shared resize. CLAHE reuses the ticket-01 implementation and constants;
+  the Sobel magnitude convention is a named registry constant — pin one
+  (e.g. per-axis `scipy.ndimage.sobel`, `np.hypot`, scaled so a full-scale
+  step edge maps to 255, clip-then-truncate), deterministic, documented in the
+  registry. The seam's return contract widens from grayscale 2-D array to
+  "grayscale or (3, H, W) uint8 array" for this variant only
+  (spec Further Notes "The channels arm widens a contract"); every consumer's
+  replication tail is made to tolerate both in ticket 04 — not here.
+- **polar512**: full-disc polar unwrap — 512 uniform angles × 512 uniform
+  radii, bilinear sampling, from the measured piece center out to the crop
+  radius. For this variant the unwrap **replaces the crop+resize pair
+  entirely** (the crop is the disc): `load_frame` skips the registered-rect
+  crop and the `resize` argument, and unwraps the decoded (canonically
+  rotated) full frame. Center/radius from the row's bbox columns as in
+  ticket 01's flatbg (full-frame coords, `pixel_baseline._piece_center`
+  precedent), radius = the row's registered crop side / 2. Rows without a
+  measured bbox or crop → loud error naming the missing measurement (polar
+  needs the disc; the flatbg passthrough precedent does not extend here).
+  Rows = radius from the center outward (row 0 = innermost), columns = angle —
+  pin this ordering in a test. Registry constants: 512 angles, 512 radii.
+  Output uint8 512×512. Bilinear sampling via `scipy.ndimage.map_coordinates`
+  (pure function of pixels, no RNG).
+
+Tests: extend `tests/test_prep_variants.py` — channels returns the 3-channel
+contract with the grayscale channel equal to the resized input gray and the
+CLAHE channel equal to the ticket-01 CLAHE of the same input; polar returns a
+512×512 array whose sampling is radius→row ordered from the center (synthetic
+disc with a distinctive ring at a known radius appears at the corresponding
+row) and replaces the crop+resize pair (a row whose crop rect would cut the
+disc still unwraps the full disc); loud error on missing bbox/crop. Full
+suite green on CPU:
+`/home/matteopiras/miniconda3/envs/anomaly-poc/bin/python tests/mini_pytest.py tests`.
+
+Context: spec `.scratch/prep-grid/spec.md` (Implementation Decisions
+"channels"/"polar512", Further Notes "Polar and the twins' geometry" and "The
+channels arm widens a contract", Testing Decisions); map
+`/tmp/kilo/prep-grid-notes/codebase-map.md` §1, §5; pitfalls
+`/tmp/kilo/prep-grid-notes/pitfalls.md` §3, §4.
+
+**Blocked by:** 01.
+
+**Status:** open
+
+- [ ] channels variant: (gray, CLAHE, |Sobel|) stack, per-channel resize, contract widening
+- [ ] polar512 variant: 512×512 unwrap replacing crop+resize, radius→row ordering
+- [ ] Loud failure on missing measurements for polar
+- [ ] Registry constants pinned for the Sobel convention and polar grid
+- [ ] Tests + full suite green on CPU
