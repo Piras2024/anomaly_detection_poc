@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
 """Standalone OFAT screening of the prep-time rule's prep_variant knob
 (spec "Grid script"): one command, no arguments, one night — forate then
-non_forate, each condition run as its night twin re-scored (the anchor) plus
-six prep arms, everything else frozen, and a Δ-table against the anchor in
-the log at the end. Numbers only: no verdict, no flip, no history rewrite
-(spec story 21) — study_flips.json / apply_flip are never touched and the
-study defaults are never read or written.
+non_forate, each condition run as its night anchor design re-scored (the
+anchor run) plus six prep arms, everything else frozen, and a Δ-table against
+the anchor in the log at the end. Numbers only: no verdict, no flip, no
+history rewrite (spec story 21) — study_flips.json / apply_flip are never
+touched and the study defaults are never read or written.
 
-Anchor: the condition's night twin design (forate c6 = 768/L12, non_forate
+Anchor: the condition's night anchor design (forate c6 = 768/L12, non_forate
 c4g1024 = 1024/L23) under its exact design name, so the bank cache is served
 when it holds — rescoring only; a missing cache pays the refit, accepted
 (spec "Further Notes"). Whether the bank file existed is logged before each
-run via a pre-check through runner.bank_path. The twin design dicts are built
-locally with the same keys the night's g() helper produces — night_run is
-never imported (it asserts dataset/ at module level, so it is not
+run via a pre-check through runner.bank_path. The anchor design dicts are
+built locally with the same keys the night's g() helper produces — night_run
+is never imported (it asserts dataset/ at module level, so it is not
 import-safe).
 
-Arms: the twin's design renamed with a per-variant suffix "-pv{variant}"
+Arms: the anchor design renamed with a per-variant suffix "-pv{variant}"
 (c6 -> c6-pvflatfield, c6-pvclahe, c6-pvflatbg, c6-pvlanczos, c6-pvchannels,
 c6-pvpolar512), same frozen PocConfig with the arm's prep_variant. The suffix
 scheme is safe by construction against evaluation.latest_run_dir's anchored
@@ -29,11 +29,11 @@ suffix is unique per variant and the registry's names are distinct), and no
 other plan in the study has ever used the "-pv" separator (night configs:
 c5/c6/c4g*, the factorial geo/geophoto/gray* suffixes, K's c6L123, R's
 c6var0-2, merged_*, the resplit s1-s3) — so the newest match for an arm name
-is always tonight's run, and the newest match for the twin's name is the
-anchor, whether tonight's re-run or the historical night run the cache was
-baked from.
+is always tonight's run, and the newest match for the anchor design's name is
+the anchor run itself: tonight's re-run or the historical night run the cache
+was baked from.
 
-Frozen study knobs (spec story 19): the twins' night values —
+Frozen study knobs (spec story 19): the anchor designs' night values —
 PocConfig(crop_margin_px=120) with sequential 8192x5 (coreset_size=8192,
 coreset_epochs=5) and the code defaults elsewhere (score_pool "max",
 patch_num_neighbors 1, augmentation "none", gray_split "none"); framing.ensure
@@ -53,11 +53,12 @@ night_results.ipynb leaderboard convention). The night summary CSV carries
 the rows as usual once prep_variant joins its extras tuple (night_run.py /
 night_report.py — edited there, not imported here).
 
-Import-safe and headless: matplotlib is pinned to Agg before runner is
-imported (the score_outliers.py precedent — runner imports pyplot at module
-level), every module-level name is a plain constant, and all work lives in
-main() under the __main__ guard: importing this module runs nothing, touches
-no directory and needs no dataset tree. A failed run is logged with its
+Import-safe and headless: importing this module runs nothing except the
+headless-Agg pin — matplotlib.use("Agg") executed before runner is imported,
+the score_outliers.py precedent (runner imports pyplot at module level) —
+while every module-level name is a plain constant and all work lives in
+main() under the __main__ guard: importing touches no directory and needs no
+dataset tree. A failed run is logged with its
 traceback and skipped in the table (the night continues); the table itself
 prints only when its anchor run completed — deltas need their anchor.
 
@@ -103,7 +104,7 @@ FPR_SCREEN = 0.05
 
 
 def arm_name(twin_name, variant):
-    """An arm's config name: the twin's design name + the per-variant suffix
+    """An arm's config name: the anchor design's name + the per-variant suffix
     (see the module docstring for why "-pv{variant}" can never confuse
     evaluation.latest_run_dir's anchored matching)."""
     return f"{twin_name}-pv{variant}"
@@ -111,11 +112,12 @@ def arm_name(twin_name, variant):
 
 def condition_plan(condition):
     """One condition's screening plan in run order, as (design entry, poc)
-    pairs: the anchor first — the twin's exact design under the frozen
-    GRID_POC with prep_variant "none", the exact name + recipe keeping the
-    twin's bank cache key so a present cache serves the re-run rescoring-only
-    — then the six arms in registry order, the twin's design renamed with
-    arm_name and the same frozen PocConfig carrying the arm's prep_variant."""
+    pairs: the anchor first — the night anchor design's exact entry under the
+    frozen GRID_POC with prep_variant "none", the exact name + recipe keeping
+    the anchor design's bank cache key so a present cache serves the re-run
+    rescoring-only — then the six arms in registry order, the anchor design
+    renamed with arm_name and the same frozen PocConfig carrying the arm's
+    prep_variant."""
     twin = TWIN[condition]
     plan = [(dict(twin), GRID_POC)]
     for variant in PREP_ARMS:
@@ -126,45 +128,51 @@ def condition_plan(condition):
 
 def run_row(run_dir, fpr_target=FPR_SCREEN):
     """One Δ-table row for one run dir: the metrics.json absolutes (config,
-    auroc, fpr, recall per defect family) plus the FPR recomputed from the
-    run's scores.csv at fpr_target — the study's 5% operating threshold
+    auroc, fpr_gonogo — the go/no-go FPR metrics.json computed at the study's
+    PocConfig.fpr_target — and recall per defect family) plus the FPR
+    recomputed from the run's scores.csv at fpr_target, labelled
+    fpr_{fpr_target:g} so the column names the target it was recomputed at
     (evaluation.threshold on the validation-good scores, the
-    night_results.ipynb leaderboard convention; the column stays named
-    fpr_5 after it). Rounding follows the metric-dict conventions
-    (evaluation.evaluate_run): fpr_5 4 decimals, the recall_* values already
-    come rounded from metrics.json. Missing files or an empty validation-good
-    pool raise loudly instead of tabulating a vacuous number."""
+    night_results.ipynb leaderboard convention; fpr_0.05 at the default).
+    Rounding follows the metric-dict conventions
+    (evaluation.evaluate_run): the recomputed FPR 4 decimals, the recall_*
+    values already come rounded from metrics.json. Missing files or an empty
+    validation-good pool raise loudly instead of tabulating a vacuous
+    number."""
     run_dir = Path(run_dir)
     with open(run_dir / "metrics.json") as f:
         m = json.load(f)
     scores = pd.read_csv(run_dir / "scores.csv")
     val = evaluation.val_good_scores(scores)
     thr = evaluation.threshold(val, fpr_target)
-    row = {"config": m["config"], "auroc": m["auroc"], "fpr": m["fpr"],
-           "fpr_5": round(float((val >= thr).mean()), 4)}
+    row = {"config": m["config"], "auroc": m["auroc"], "fpr_gonogo": m["fpr"],
+           f"fpr_{fpr_target:g}": round(float((val >= thr).mean()), 4)}
     row.update({k: m[k] for k in sorted(k for k in m if k.startswith("recall_"))})
     return row
 
 
-def delta_table(rows):
+def delta_table(rows, fpr_target=FPR_SCREEN):
     """The per-condition Δ-table as a DataFrame: one row per run, the first
-    row is the anchor. Columns: the absolutes (config, auroc, fpr, fpr_5,
-    recall per defect family — the sorted union of the rows' recall_* keys)
-    then the deltas against the anchor (d_auroc, d_fpr, d_fpr_5, d_recall_*),
-    rounded to the metric-dict conventions (evaluation.evaluate_run): fpr and
-    auroc deltas 4 decimals, recall deltas 3. A family a run did not report
-    stays NaN on its row. Pure: rows in, DataFrame out, no I/O — the caller
-    reads each run's files through run_row."""
+    row is the anchor. Columns: the absolutes (config, auroc, fpr_gonogo, the
+    recomputed fpr_{fpr_target:g} — run_row's labels, so fpr_target must be
+    the one the rows were read at — and recall per defect family, the sorted
+    union of the rows' recall_* keys) then the deltas against the anchor
+    (d_auroc, d_fpr_gonogo, d_fpr_{fpr_target:g}, d_recall_*), rounded to the
+    metric-dict conventions (evaluation.evaluate_run): fpr and auroc deltas 4
+    decimals, recall deltas 3. A family a run did not report stays NaN on its
+    row. Pure: rows in, DataFrame out, no I/O — the caller reads each run's
+    files through run_row."""
+    fpr_screen = f"fpr_{fpr_target:g}"
     anchor = rows[0]
     families = sorted({k for r in rows for k in r if k.startswith("recall_")})
     table = []
     for r in rows:
-        row = {"config": r["config"], "auroc": r["auroc"], "fpr": r["fpr"],
-               "fpr_5": r["fpr_5"],
+        row = {"config": r["config"], "auroc": r["auroc"],
+               "fpr_gonogo": r["fpr_gonogo"], fpr_screen: r[fpr_screen],
                **{f: r.get(f) for f in families},
                "d_auroc": round(r["auroc"] - anchor["auroc"], 4),
-               "d_fpr": round(r["fpr"] - anchor["fpr"], 4),
-               "d_fpr_5": round(r["fpr_5"] - anchor["fpr_5"], 4),
+               "d_fpr_gonogo": round(r["fpr_gonogo"] - anchor["fpr_gonogo"], 4),
+               f"d_{fpr_screen}": round(r[fpr_screen] - anchor[fpr_screen], 4),
                **{f"d_{f}": round(r[f] - anchor[f], 3)
                   if f in r and f in anchor else None
                   for f in families}}
@@ -185,23 +193,16 @@ def free_vram():
 
 def bank_precheck(condition, entry, manifest, crop_rects, root, banks_dir, poc):
     """The cache path runner.run will decide on, for the pre-run log line:
-    the same recipe construction (the resolved crop side included) and the
-    same training rows (intake.split_rows on the framing-augmented manifest)
-    as runner.run, so runner.bank_path names the exact file the run is about
-    to reuse or refit. Informational only: runner.run stays the sole decider,
-    and a bank file that exists but predates the recipe schema fails its
-    load-time completeness check into an explicit refit."""
+    the same recipe construction runner.bank_recipe_for derives (the resolved
+    crop side included) and the same training rows (intake.split_rows on the
+    framing-augmented manifest) as runner.run, so runner.bank_path names the
+    exact file the run is about to reuse or refit. Informational only:
+    runner.run stays the sole decider, and a bank file that exists but
+    predates the recipe schema fails its load-time completeness check into an
+    explicit refit."""
     cfg = {k: v for k, v in entry.items() if k != "name"}
     buckets = intake.split_rows(manifest, condition, crop_rects if cfg["crop"] else None)
-    rect = crop_rects.get(condition)
-    crop_side = int(rect["w"]) if cfg["crop"] and rect is not None and rect["mode"] == "fixed" else None
-    recipe = patchcore.bank_recipe(
-        poc.backbone, list(cfg["layers"]), False, rotation=bool(cfg["rotation"]),
-        input_size=cfg["input_size"], crop_mode=poc.crop_mode,
-        crop_margin_px=poc.crop_margin_px, crop_side=crop_side,
-        coreset_size=poc.coreset_size, coreset_epochs=poc.coreset_epochs,
-        augmentation=poc.augmentation, aug_seed=poc.aug_seed, gray_split=poc.gray_split,
-        prep_variant=poc.prep_variant)
+    recipe = runner.bank_recipe_for(condition, cfg, crop_rects, poc)
     return runner.bank_path(banks_dir, condition, entry["name"],
                             buckets["train"].rel_path.tolist(), recipe)
 

@@ -193,9 +193,15 @@ def _score_rows_global(rows, root, extractor, bank, cfg, poc):
 
 def _score_rows_tiled(rows, root, extractor, bank, cfg, poc):
     """Tiled path: per image, tiles -> batches -> forward -> k-NN -> upsample
-    -> smooth -> canvas max -> top-k. This path only measures: the warmup NaN
-    on the first record is applied once in score_rows."""
+    -> smooth -> canvas max -> top-k. The frame loads through the prep seam
+    under the bank's own recipe prep variant (bank.meta, "none" when absent),
+    so a bank can never be scored with mismatched prep — the prep-consistency
+    contract, shared with the global path; variant x tiled scoring QUALITY is
+    unexercised by the grid (its arms are global designs). This path only
+    measures: the warmup NaN on the first record is applied once in
+    score_rows."""
     root = Path(root)
+    prep_variant = bank.meta.get("prep_variant", "none")
     out = []
     for _, row in tqdm(rows.iterrows(), total=len(rows), desc="score", unit="img",
                        leave=False):
@@ -203,7 +209,8 @@ def _score_rows_tiled(rows, root, extractor, bank, cfg, poc):
             extractor, bank, root / row.rel_path, row, cfg,
             tile_topk=poc.tile_topk, pad_px=poc.tile_pad_px,
             score_sigma=poc.score_sigma, patch_num_neighbors=getattr(poc, "patch_num_neighbors", 1),
-            rotation=bool(cfg["rotation"]), crop=bool(cfg["crop"]))
+            rotation=bool(cfg["rotation"]), crop=bool(cfg["crop"]),
+            prep_variant=prep_variant)
         out.append({"row": row, "score": score, "latency_ms": lat_ms,
                     "cmap": canvas})
     return out
@@ -211,14 +218,17 @@ def _score_rows_tiled(rows, root, extractor, bank, cfg, poc):
 
 @torch.no_grad()
 def _score_image_tiled(extractor, bank, path, row, cfg, *, tile_topk, pad_px,
-                       score_sigma, patch_num_neighbors=1, rotation=False, crop=True):
+                       score_sigma, patch_num_neighbors=1, rotation=False, crop=True,
+                       prep_variant="none"):
     """Score one image at native resolution (internal detail of the tiled
     path; the seam is score_rows). Returns (image_score, anomaly canvas at
     native resolution, latency_ms over forward + k-NN + map aggregation).
     The frame loads through the prep seam, load_frame(path, row, ...) with
-    the design's rotation/crop flags passed straight through; `row` is the
-    manifest row carrying the framing columns the flags read."""
-    img = load_frame(path, row, rotation=rotation, crop=crop)
+    the design's rotation/crop flags passed straight through and the bank's
+    recipe prep_variant applied; `row` is the manifest row carrying the
+    framing columns the flags read."""
+    img = load_frame(path, row, rotation=rotation, crop=crop,
+                     prep_variant=prep_variant)
     H, W = img.shape
     ts, stride = cfg["tile_size"], cfg["tile_stride"]
     ys, xs = tile_positions(H, W, ts, stride)
