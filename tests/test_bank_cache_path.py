@@ -31,6 +31,7 @@ CHANGED = {
     "augmentation": {"augmentation": "geo"},
     "aug_seed": {"augmentation": "geo", "aug_seed": 7},
     "gray_split": {"gray_split": "tag"},
+    "prep_variant": {"prep_variant": "clahe"},
 }
 
 
@@ -73,6 +74,25 @@ def test_cache_path_new_when_a_new_key_changes():
     assert geo != base
     assert runner.bank_path(BANKS, "forate", "base", TRAIN,
                             recipe(augmentation="geo", aug_seed=8)) != geo
+    # two different prep-time variants of the same inputs never share a bank
+    assert runner.bank_path(BANKS, "forate", "base", TRAIN,
+                            recipe(prep_variant="flatfield")) != base
+    assert runner.bank_path(BANKS, "forate", "base", TRAIN,
+                            recipe(prep_variant="lanczos")) \
+        != runner.bank_path(BANKS, "forate", "base", TRAIN,
+                            recipe(prep_variant="flatfield"))
+
+
+def test_cache_path_default_none_keyed_apart_from_pre_spec_banks():
+    # the default "none" reproduces the pre-spec prep behavior but not the
+    # pre-spec cache key: the recipe now carries prep_variant, so new banks
+    # (even at "none") hash apart from old banks — while an explicit
+    # prep_variant="none" is the identical recipe to the default (no behavior
+    # drift, only the key moves)
+    assert recipe() == recipe(prep_variant="none")
+    base = runner.bank_path(BANKS, "forate", "base", TRAIN, recipe())
+    pre_spec = {k: v for k, v in recipe().items() if k != "prep_variant"}
+    assert runner.bank_path(BANKS, "forate", "base", TRAIN, pre_spec) != base
 
 
 def test_cache_path_new_on_train_list_change():
