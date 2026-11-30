@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Manifest intake: the read-side owner of the manifest-reading ritual, of
-the study's bucket selection and of the merged pseudo-condition builder.
+the study's bucket selection and of the merged pseudo-condition builder —
+resplit_good_by_tray + distinct_resplits own the split-consistency resplit
+seam: the whole-tray greedy resplit of a condition's good split at a
+variable seed, with the distinct-draws collision advance.
 
 load_manifest(root) reads {root}/poc_output/manifest.csv with the
 sentinel-preserving flag (keep_default_na=False), re-parses the in-POC column
