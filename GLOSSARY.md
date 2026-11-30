@@ -68,6 +68,18 @@ One seeded resplit of a condition's good train/val split: a re-draw of the same
 greedy-20% protocol at a different seed, never a new split design.
 _Avoid_: shuffle, attempt, iteration
 
+**Image draw**:
+The per-image split design of the twin masked-fit forate notebook: one seeded draw at
+`SPLIT_SEED = 42` — a knob distinct from the global `runner.set_seed` — reassigns a
+condition's good in-POC train/val split image by image (i.i.d., no tray constraint:
+same-tray images may straddle train and val — the tray-correlation effect is exactly
+what the twin measures). Sizes stay pinned to the on-disk split via the derived val_frac,
+the seam is the pure `resplit_good_per_image` in `intake.py`, and the audit CSV
+`poc_output/split_assignments_image_seed42.csv` sits deliberately outside the
+`split_assignments_seed*.csv` glob `split_consistency.ipynb` audits — a new split design
+on its own terms. See `.scratch/patchcore-image-split/spec.md`.
+_Avoid_: per-image resplit, image resplit, shuffled split
+
 **Operating threshold**:
 The score above which an image is rejected, set on validation-good images by the quantile
 rule (default) or the rank rule (the study's official rule).
