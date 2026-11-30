@@ -74,11 +74,62 @@ Implementation Decisions, Further Notes); cell dumps
 
 **Blocked by:** 01.
 
-**Status:** claimed
+**Status:** resolved
 
-- [ ] Twin notebook at repo root, outputs cleared, all template sections intact except §3
-- [ ] `SPLIT_SEED = 42` knob, one draw, separate from `runner.set_seed`
-- [ ] Insertion point after `framing.ensure`, before `intake.split_rows`; val_frac derived from the on-disk split; sizes loudly pinned (473/213)
-- [ ] Audit CSV `split_assignments_image_seed42.csv`, misses the split-consistency glob
-- [ ] Renumbering + all textual references updated; header/banner/caveats per spec
-- [ ] Notebook JSON valid; no other deltas vs the template
+- [x] Twin notebook at repo root, outputs cleared, all template sections intact except §3
+- [x] `SPLIT_SEED = 42` knob, one draw, separate from `runner.set_seed`
+- [x] Insertion point after `framing.ensure`, before `intake.split_rows`; val_frac derived from the on-disk split; sizes loudly pinned (473/213)
+- [x] Audit CSV `split_assignments_image_seed42.csv`, misses the split-consistency glob
+- [x] Renumbering + all textual references updated; header/banner/caveats per spec
+- [x] Notebook JSON valid; no other deltas vs the template
+
+## Answer
+
+Built `patchcore_regionale_forate_image_split.ipynb` at the repo root of
+`pcis/02-image-split-notebook` (commit 73aa397, on top of ticket 01's
+integration tip 213450c; `git merge patchcore-image-split` → "Already up to
+date"). 31 cells = 33 template − §3's markdown+code pair; template metadata,
+nbformat 4.5 and cell ids kept; every code cell `execution_count: null`,
+`outputs: []`; file 63 KB (template 92 MB of outputs).
+
+Changed cells (19 of 31; all others byte-identical to the faithful dumps,
+verified cell-by-cell against `/tmp/kilo/patchcore-image-split/cell_*`):
+
+- **00 header**: spec link → `.scratch/patchcore-image-split/spec.md`; night
+  bank sentence rewritten (baseline ufficiale, caricato in §1, serves the
+  non-masked/rescore-only comparison sections — no more "solo … §3"); new
+  `**Caveats:**` line (i confronti vs la notte attraversano split diversi);
+  writes note now lists the assignment CSV next to the framing cache.
+- **01 banner**: `nb forate image-split … · split good per-immagine
+  (SPLIT_SEED) ·` before the untouched aggregazioni/soglia line.
+- **03 knobs**: `SPLIT_SEED = 42` added (comment: un solo draw, separato da
+  `runner.set_seed`); "nessun riferimento §3" → "nessun run di riferimento";
+  overlay/confound comment → sez. 8 / sez. 7.
+- **04 §1 md**: retitled "Framing, split per-immagine e bank della notte";
+  describes the per-image draw + on-disk-derived val_frac; night bank serves
+  the comparison sections.
+- **05 §1 code** (the single insertion point): between `framing.ensure` and
+  `intake.split_rows` — derive `n_good_disk`/`n_val_disk` from the loaded
+  pre-draw manifest, `manifest = intake.resplit_good_per_image(manifest,
+  CONDITION, SPLIT_SEED, n_val_disk / n_good_disk)`, loud assert drawn
+  val-good/train-good == on-disk sizes (naming both, 213/473 today), print,
+  then audit CSV `poc_output/split_assignments_image_seed{SPLIT_SEED}.csv`
+  (rel_path → split, the condition's in-POC rows, sole `to_csv` in the twin).
+- **11/13/16/18/21/24/27 md**: headings renumbered §4→3 … §10→9.
+- **19/22/29 py + 24/25/27/31 md+py + 26/31/32 py**: every textual reference
+  rewritten — "tabella §6"→§5 (×3), "della §8"/"la §8"/"di §8"→§7 (×5),
+  "ricalibrata a p95 in §6"/"da §6"/"di §6"→§5 (×5), "già usata in §3"→§8,
+  labels 9a/9b→8a/8b, 10·overlay→9·overlay, "riparti dalla cella 10a"→9a and
+  "cella 9a"→8a.
+
+Validation (all from `anomaly-poc` python, no GPU, notebook not executed):
+`nbformat.read` + `nbformat.validate` → ok; cell count 31; metadata/nbformat
+identical to template; differs-from-template cells exactly the 19 edited;
+zero stale refs ("§3", "§4", "§6", "della §8", "tabella §6", "sez. 9",
+"## 10.", "full_res", "cella 10a", old headings); `full_res` absent;
+`P('split_assignments_image_seed42.csv').match('split_assignments_seed*.csv')`
+→ False while `split_consistency.ipynb` still globs
+`OUT.glob("split_assignments_seed*.csv")`; all 21 code cells `ast.parse`
+clean (magics stripped). Write sites in the twin: framing cache (template) +
+the one assignment `to_csv`. No `poc_output/` writes performed in this
+ticket; end-to-end run is ticket 04.
