@@ -3,7 +3,8 @@
 prepared the same way — decode to grayscale, canonical rotation to the
 bolt-hole orientation, registered crop, optional square resize — behind one
 public function, load_frame(path, row, *, rotation=False, crop=True,
-resize=None, prep_variant="none") -> grayscale numpy array. One call,
+resize=None, prep_variant="none") -> grayscale numpy array (a (3, H, W)
+uint8 stack under the channels variant). One call,
 visible in one line: a researcher prepares any image the same way
 everywhere, and a prep-rule fix lands once for the dataset, the tiled
 scorer, the pixel baseline and the notebooks.
@@ -27,7 +28,12 @@ to the prepared crop before the square resize: PREP_VARIANTS is the ordered
 registry of the allowed names and their study parameter constants, and each
 variant is a pure, stateless image-to-image step on the crop — "none" is the
 plain rule, bit for bit, and unknown names are rejected loudly before any
-work. The recipe carries the name; nothing else ever hardcodes it.
+work. Two documented exceptions to that composition: the channels variant
+stacks (grayscale, CLAHE, absolute Sobel magnitude) at the native crop
+resolution and widens the seam's return to a (3, H, W) uint8 array resized
+per channel, and the polar512 variant replaces the crop+resize pair entirely
+with the full-disc unwrap of the decoded frame. The recipe carries the name;
+nothing else ever hardcodes it.
 
 Import-safe: no module-level side effects, no notebook state.
 
@@ -61,6 +67,8 @@ PREP_VARIANTS = {
     "clahe": {"clip_limit": 2.0, "tile_grid": (8, 8)},
     "flatbg": {},
     "lanczos": {},
+    "channels": {"sobel_scale": 0.25},
+    "polar512": {"angles": 512, "radii": 512},
 }
 
 
@@ -202,10 +210,69 @@ def _prep_flatbg(arr, row, origin, params):
     return out
 
 
+def _prep_channels(arr, row, origin, params):
+    """The informative 3-channel input for the consumers' normalize-to-tensor
+    tail: (grayscale, CLAHE, absolute Sobel magnitude) stacked at the native
+    crop resolution — channel 0 is the prepared crop itself, channel 1 reuses
+    the clahe variant's own implementation and registry constants, channel 2
+    takes the per-axis scipy.ndimage.sobel responses of the crop in float64,
+    combines them with np.hypot and scales by the registry sobel_scale —
+    255 / (4 × 255), the full-scale step-edge response of the unnormalized
+    Sobel kernels, so a 0→255 step edge maps to 255 — through the study's
+    clip-then-truncate uint8 convention. The seam resizes each channel with
+    the shared square bilinear resize and returns the (3, H, W) uint8 stack,
+    the one variant that widens the seam's grayscale-array return contract."""
+    clahe = _prep_clahe(arr, row, origin, PREP_VARIANTS["clahe"])
+    x = arr.astype(np.float64)
+    magnitude = np.hypot(ndimage.sobel(x, 0), ndimage.sobel(x, 1)) * params["sobel_scale"]
+    sobel = np.clip(magnitude, 0.0, 255.0).astype(np.uint8)
+    return np.stack([arr, clahe, sobel])
+
+
+def _prep_polar512(arr, row, origin, params):
+    """Full-disc polar unwrap of the decoded frame — for this variant the
+    unwrap replaces the crop+resize pair entirely (the crop is the disc), so
+    the seam hands over the full canonically-rotated frame with a (0, 0)
+    origin and ignores the resize argument. The grid is the registry's 512
+    uniform angles × 512 uniform radii: row i samples the radius
+    radius·i/(radii - 1) — row 0 the innermost sample at the measured piece
+    center, the last row at the registered crop radius — and column j the
+    angle 2π·j/angles, at the full-frame pixel (cx + r·cos θ, cy + r·sin θ)
+    with bilinear interpolation through scipy.ndimage.map_coordinates, a pure
+    function of the pixels whose samples past the frame bounds clamp to the
+    frame edge; float64 compute, then the study's clip-then-truncate uint8
+    convention. The disc center is (bbox_x + bbox_d/2, bbox_y + bbox_d/2)
+    full-frame — the origin the seam passes is (0, 0) because no crop is
+    applied — and the outer radius the registered crop side over two. A row
+    without a measured bbox or a registered crop raises loudly naming the
+    missing measurement: polar needs the disc, the flatbg passthrough
+    precedent does not extend here."""
+    d = float(row.bbox_d)
+    if not np.isfinite(d):
+        raise ValueError("polar512 needs the measured piece disc: "
+                         "row has no measured bbox (NaN bbox_d)")
+    side = float(row.crop_w)
+    if not np.isfinite(side) or side <= 0.0:
+        raise ValueError("polar512 needs the outer radius: "
+                         "row has no registered crop (NaN or non-positive crop_w)")
+    cx = float(row.bbox_x) + d / 2.0 - origin[0]
+    cy = float(row.bbox_y) + d / 2.0 - origin[1]
+    radius = side / 2.0
+    theta = 2.0 * np.pi * np.arange(params["angles"]) / params["angles"]
+    r = radius * np.arange(params["radii"]) / (params["radii"] - 1)
+    yy = cy + r[:, None] * np.sin(theta)[None, :]
+    xx = cx + r[:, None] * np.cos(theta)[None, :]
+    out = ndimage.map_coordinates(arr.astype(np.float64), [yy, xx],
+                                  order=1, mode="nearest")
+    return np.clip(out, 0.0, 255.0).astype(np.uint8)
+
+
 _PREP_STEPS = {
     "flatfield": _prep_flatfield,
     "clahe": _prep_clahe,
     "flatbg": _prep_flatbg,
+    "channels": _prep_channels,
+    "polar512": _prep_polar512,
 }
 
 
@@ -221,9 +288,15 @@ def load_frame(path, row, *, rotation=False, crop=True, resize=None, prep_varian
     prep-time variant (PREP_VARIANTS), applied to the prepared crop at native
     resolution before the resize as a pure pixel-to-pixel step — "none" is
     the plain rule bit for bit, and an unknown name is rejected before any
-    work; `resize=int` resamples the result to that exact square, bilinearly
-    or — under the lanczos variant — with Lanczos. Returns a numpy grayscale
-    array — normalization and tensor construction stay with the consumers.
+    work; the channels variant stacks (grayscale, CLAHE, absolute Sobel
+    magnitude) at the native crop resolution and the resize applies to each
+    of the three channels; the polar512 variant replaces the crop and resize
+    pair entirely with the full-disc unwrap of the decoded frame (the resize
+    argument is ignored); `resize=int` otherwise resamples the result to
+    that exact square, bilinearly or — under the lanczos variant — with
+    Lanczos. Returns a numpy grayscale array, or a (3, H, W) uint8 stack
+    under the channels variant — normalization and tensor construction stay
+    with the consumers.
     """
     if prep_variant not in PREP_VARIANTS:
         raise ValueError(
@@ -232,6 +305,9 @@ def load_frame(path, row, *, rotation=False, crop=True, resize=None, prep_varian
         img = load_aligned(path, row)
     else:
         img = Image.open(path).convert("L")
+    if prep_variant == "polar512":
+        return _PREP_STEPS["polar512"](np.asarray(img), row, (0.0, 0.0),
+                                       PREP_VARIANTS["polar512"])
     origin_x = origin_y = 0.0
     if crop:
         rect = crop_of(row)
@@ -245,6 +321,11 @@ def load_frame(path, row, *, rotation=False, crop=True, resize=None, prep_varian
     elif prep_variant != "none":
         arr = _PREP_STEPS[prep_variant](
             np.asarray(img), row, (origin_x, origin_y), PREP_VARIANTS[prep_variant])
+        if prep_variant == "channels":
+            if resize is not None:
+                arr = np.stack([np.asarray(Image.fromarray(channel, mode="L").resize(
+                    (int(resize), int(resize)), resample)) for channel in arr])
+            return arr
         img = Image.fromarray(arr, mode="L")
     if resize is not None:
         img = img.resize((int(resize), int(resize)), resample)

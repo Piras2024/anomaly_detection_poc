@@ -7,8 +7,10 @@ registry of allowed names and their study constants: the loud unknown-name
 rejection before any work, the bit-for-bit identity of the default "none"
 variant with the no-variant call (the invariant every consumer leans on),
 flatfield's illumination flattening, clahe's local-contrast expansion, flatbg's
-background-median fill outside the measured piece disc and lanczos's
-anti-aliased resampling. Rows come in both manifest attribute styles (pandas
+background-median fill outside the measured piece disc, lanczos's
+anti-aliased resampling, the channels variant's widened (3, H, W) return
+contract and polar512's full-disc unwrap that replaces the crop+resize pair.
+Rows come in both manifest attribute styles (pandas
 Series and itertuples-style namedtuples). No GPU, no dataset tree, no real
 frames, no inspection of variant internals."""
 import tempfile
@@ -56,15 +58,20 @@ def decoded(path):
 
 
 def test_registry_lists_the_allowed_names_and_their_study_constants():
-    assert tuple(PREP_VARIANTS) == ("none", "flatfield", "clahe", "flatbg", "lanczos")
+    assert tuple(PREP_VARIANTS) == ("none", "flatfield", "clahe", "flatbg",
+                                    "lanczos", "channels", "polar512")
     assert PREP_VARIANTS["flatfield"]["sigma"] == 60.0
     assert PREP_VARIANTS["clahe"]["clip_limit"] == 2.0
     assert PREP_VARIANTS["clahe"]["tile_grid"] == (8, 8)
+    assert PREP_VARIANTS["channels"]["sobel_scale"] == 0.25
+    assert PREP_VARIANTS["polar512"]["angles"] == 512
+    assert PREP_VARIANTS["polar512"]["radii"] == 512
 
 
 def test_unknown_variant_is_rejected_before_any_work():
     with raises(ValueError, match=r"unknown prep_variant 'bogus' "
-                                  r"\(allowed: \['none', 'flatfield', 'clahe', 'flatbg', 'lanczos'\]\)"):
+                                  r"\(allowed: \['none', 'flatfield', 'clahe', 'flatbg', "
+                                  r"'lanczos', 'channels', 'polar512'\]\)"):
         load_frame(Path("missing.png"), series_row(), prep_variant="bogus")
     with raises(ValueError, match=r"unknown prep_variant 'nope'"):
         load_frame(Path("missing.png"), tuple_row(), prep_variant="nope")
@@ -186,3 +193,126 @@ def test_lanczos_resamples_the_same_square_resize_differently_from_bilinear():
                                                resize=16, prep_variant="lanczos"))
         assert np.array_equal(load_frame(root / "img_0.png", series_row(), prep_variant="lanczos"),
                               load_frame(root / "img_0.png", series_row()))  # no resize: the plain rule
+
+
+def test_channels_returns_the_three_channel_contract_with_the_shared_channels():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        yy, xx = np.mgrid[0:480, 0:640]
+        arr = (96 + (xx * 7 + yy * 13) % 64).astype(np.uint8)  # mid-band texture
+        arr[80:192, 80:192] = 80
+        write_gray_png(root / "img_0.png", arr)
+        row_s = series_row(crop_x=40.0, crop_y=20.0, crop_w=256.0)
+        row_t = tuple_row(crop_x=40.0, crop_y=20.0, crop_w=256.0)
+        out = load_frame(root / "img_0.png", row_s, resize=64, prep_variant="channels")
+        assert out.shape == (3, 64, 64)
+        assert out.dtype == np.uint8
+        assert np.array_equal(out[0], load_frame(root / "img_0.png", row_s, resize=64))
+        assert np.array_equal(out[1], load_frame(root / "img_0.png", row_s, resize=64,
+                                                 prep_variant="clahe"))
+        assert not np.array_equal(out[2], out[0])  # real edge information, not gray replication
+        assert np.array_equal(out, load_frame(root / "img_0.png", row_t, resize=64,
+                                              prep_variant="channels"))
+        native = load_frame(root / "img_0.png", row_s, prep_variant="channels")
+        assert native.shape == (3, 256, 256)
+        assert native.dtype == np.uint8
+        assert np.array_equal(native[0], load_frame(root / "img_0.png", row_s))
+        assert np.array_equal(native[1], load_frame(root / "img_0.png", row_s,
+                                                    prep_variant="clahe"))
+
+
+def test_channels_sobel_channel_scales_a_full_scale_step_edge_to_255():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        arr = np.zeros((64, 64), dtype=np.uint8)
+        arr[:, 32:] = 255
+        write_gray_png(root / "img_0.png", arr)
+        out = load_frame(root / "img_0.png", series_row(), prep_variant="channels")
+        assert out[2].max() == 255  # full-scale step edge maps to the full 8-bit range
+        arr[:, 32:] = 128
+        write_gray_png(root / "img_1.png", arr)
+        out = load_frame(root / "img_1.png", tuple_row(), prep_variant="channels")
+        assert out[2].max() == 128  # proportional: a half-scale step maps to half the range
+        write_gray_png(root / "img_2.png", np.full((64, 64), 137, dtype=np.uint8))
+        out = load_frame(root / "img_2.png", series_row(), prep_variant="channels")
+        assert np.all(out[2] == 0)  # no edges, no magnitude
+
+
+def write_disc_frame(root, name):
+    """A synthetic full frame: dark piece disc at the center, a bright ring at
+    radius 70 and a dark ring at radius 90 on the flat background."""
+    arr = np.full((400, 400), 200, dtype=np.uint8)
+    yy, xx = np.mgrid[0:400, 0:400]
+    dist = np.hypot(xx - 150.0, yy - 150.0)
+    arr[dist <= 50.0] = 60
+    arr[np.abs(dist - 70.0) <= 3.0] = 250
+    arr[np.abs(dist - 90.0) <= 3.0] = 30
+    write_gray_png(root / name, arr)
+    return arr
+
+
+def test_polar512_unwraps_the_full_disc_with_radius_ordered_rows():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        write_disc_frame(root, "img_0.png")
+        row = tuple_row(bbox_x=100.0, bbox_y=100.0, bbox_d=100.0,
+                        crop_x=50.0, crop_y=50.0, crop_w=200.0)
+        out = load_frame(root / "img_0.png", row, prep_variant="polar512")
+        assert out.shape == (512, 512)
+        assert out.dtype == np.uint8
+        assert np.all(out[0] == 60)  # row 0 = the innermost sample, the disc center
+        band = out[100:120].astype(np.int16)  # disc interior rows, r ~ 20-23
+        assert np.abs(band - 60).max() <= 1  # ±1: the truncate convention on bilinear samples
+        band = out[270:290].astype(np.int16)  # background rows between disc and first ring
+        assert np.abs(band - 200).max() <= 1
+        band = out[352:364].astype(np.int16)  # the r=70 ring at its corresponding rows
+        assert np.abs(band - 250).max() <= 1
+        band = out[400:420].astype(np.int16)  # background rows between the rings
+        assert np.abs(band - 200).max() <= 1
+        band = out[455:465].astype(np.int16)  # the r=90 ring further out, higher rows
+        assert np.abs(band - 30).max() <= 1
+        band = out[485:500].astype(np.int16)  # background rows beyond it
+        assert np.abs(band - 200).max() <= 1
+        assert np.array_equal(out, load_frame(root / "img_0.png", series_row(
+            bbox_x=100.0, bbox_y=100.0, bbox_d=100.0,
+            crop_x=50.0, crop_y=50.0, crop_w=200.0), prep_variant="polar512"))
+        assert np.array_equal(
+            out, load_frame(root / "img_0.png", row, resize=64,
+                            prep_variant="polar512"))  # the unwrap owns the geometry
+
+
+def test_polar512_replaces_the_crop_with_the_disc():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        write_disc_frame(root, "img_0.png")
+        row = tuple_row(bbox_x=100.0, bbox_y=100.0, bbox_d=100.0,
+                        crop_x=150.0, crop_y=150.0, crop_w=200.0)
+        out = load_frame(root / "img_0.png", row, prep_variant="polar512")
+        assert np.all(out[0] == 60)  # a crop rect cutting the disc is not applied
+        band = out[352:364].astype(np.int16)  # the full disc still unwraps
+        assert np.abs(band - 250).max() <= 1
+        band = out[455:465].astype(np.int16)
+        assert np.abs(band - 30).max() <= 1
+
+
+def test_polar512_fails_loudly_on_missing_measurements():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        write_gray_png(root / "img_0.png", np.full((200, 200), 180, dtype=np.uint8))
+        with raises(ValueError, match=r"polar512 needs the measured piece disc: "
+                                      r"row has no measured bbox \(NaN bbox_d\)"):
+            load_frame(root / "img_0.png",
+                       series_row(crop_x=50.0, crop_y=50.0, crop_w=100.0),
+                       prep_variant="polar512")
+        with raises(ValueError, match=r"polar512 needs the outer radius: "
+                                      r"row has no registered crop "
+                                      r"\(NaN or non-positive crop_w\)"):
+            load_frame(root / "img_0.png", tuple_row(bbox_x=50.0, bbox_y=50.0, bbox_d=100.0),
+                       prep_variant="polar512")
+        with raises(ValueError, match=r"polar512 needs the outer radius: "
+                                      r"row has no registered crop "
+                                      r"\(NaN or non-positive crop_w\)"):
+            load_frame(root / "img_0.png",
+                       tuple_row(bbox_x=50.0, bbox_y=50.0, bbox_d=100.0,
+                                 crop_x=50.0, crop_y=50.0, crop_w=0.0),
+                       prep_variant="polar512")
