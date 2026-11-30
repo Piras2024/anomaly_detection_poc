@@ -57,7 +57,7 @@ Full suite green via
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 - [ ] `intake.resplit_good_per_image(manifest, condition, seed, val_frac)` — pure, per-image, seed-deterministic, order-independent
 - [ ] Loud asserts: row count, pinned good counts, only-good-changed, val-good floor

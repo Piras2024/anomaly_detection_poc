@@ -4,6 +4,11 @@ the study's bucket selection and of the merged pseudo-condition builder —
 resplit_good_by_tray + distinct_resplits own the split-consistency resplit
 seam: the whole-tray greedy resplit of a condition's good split at a
 variable seed, with the distinct-draws collision advance.
+resplit_good_per_image(manifest, condition, seed, val_frac) is the per-image
+twin of the resplit: one seeded permutation of a condition's good rows
+(rel_path-sorted first, so the draw is order-independent), the first
+round(n_good * val_frac) to val — no tray constraint, one tray's images may
+straddle train and val.
 
 load_manifest(root) reads {root}/poc_output/manifest.csv with the
 sentinel-preserving flag (keep_default_na=False), re-parses the in-POC column
@@ -387,3 +392,61 @@ def distinct_resplits(manifest, condition, seeds=(1, 2, 3), anchor=42):
         seen.append(trays)
         out.append((seed, resplit))
     return out
+
+
+def resplit_good_per_image(manifest, condition, seed, val_frac):
+    """The per-image twin experiment's resplit: the good in-POC rows of ONE
+    condition redrawn between train and val by one seeded permutation of the
+    rows — resplit_good_by_tray's twin with the tray constraint dropped, so
+    images of the same tray may straddle train and val (the broken invariant
+    is the feature). Order-independent by construction: the drawable rows
+    (in-POC good currently marked train/val — on the real manifest every
+    good row, prep assigns them all) are sorted by rel_path before
+    random.Random(seed) shuffles them, the first round(n_good * val_frac)
+    join val and the rest stay train; val_frac is derived, not pinned — the
+    notebook computes it from the on-disk ratio (today 213/686) and the
+    split sizes stay the current ones without constants that age.
+    Frame-clipped good participate in the count and the draw exactly as prep
+    counted them (split_rows re-excludes them from train at read time, that
+    exclusion stays intact downstream). Everything else passes through
+    untouched: no scrap is ever moved to val (scrap stays in test under
+    every seed), gray and excluded rows and every column are copied through
+    unmodified.
+
+    Pure and deterministic from (rows, seed, val_frac): no I/O, no globals,
+    the input manifest never mutated; returns a full manifest COPY with the
+    split column rewritten on the condition's good rows only. Ends with the
+    loud asserts (merged-builder style, the resplit_good_by_tray register):
+    row count preserved (nothing created, nothing lost), per-condition good
+    count conserved at the pinned RESPLIT_GOOD_COUNTS for the two real
+    conditions, only good rows changed (every non-good split value
+    identical), and the guard — the resplit's val-good count must reach
+    RESPLIT_MIN_VAL_GOOD or the function raises (below it the 5% quantile
+    degenerates)."""
+    resplit = manifest.copy()
+    is_good = (resplit.condition == condition) & resplit.in_poc & (resplit.subset == "good")
+    drawable = is_good & resplit.split.isin(("train", "val"))
+    good = resplit[drawable]
+    order = good.sort_values("rel_path", kind="stable").index.tolist()
+    rnd = random.Random(seed)
+    rnd.shuffle(order)
+    val_idx = set(order[:round(len(good) * val_frac)])
+    resplit.loc[drawable, "split"] = ["val" if i in val_idx else "train" for i in good.index]
+
+    assert len(resplit) == len(manifest), (
+        f"per-image resplit changed the row count for {condition}: {len(resplit)} vs {len(manifest)}")
+    if condition in RESPLIT_GOOD_COUNTS:
+        n_good = int(is_good.sum())
+        expected = RESPLIT_GOOD_COUNTS[condition]
+        assert n_good == expected, (
+            f"per-image resplit good count for {condition}: observed {n_good}, expected {expected} "
+            f"(pinned per-condition good counts: {RESPLIT_GOOD_COUNTS})")
+    untouched = ~is_good
+    assert (resplit.loc[untouched, "split"].to_numpy()
+            == manifest.loc[untouched, "split"].to_numpy()).all(), (
+        f"per-image resplit changed a non-good row's split for {condition}")
+    val_good = int((resplit.loc[drawable, "split"] == "val").sum())
+    assert val_good >= RESPLIT_MIN_VAL_GOOD, (
+        f"per-image resplit val-good for {condition}: observed {val_good}, minimum "
+        f"{RESPLIT_MIN_VAL_GOOD} — below it the 5% quantile degenerates")
+    return resplit
