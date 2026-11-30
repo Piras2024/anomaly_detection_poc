@@ -38,6 +38,7 @@ BANKS_DIR = OUT / "banks"
 POC = PocConfig(crop_margin_px=120)
 
 L23, L12 = ("layer2", "layer3"), ("layer1", "layer2")
+L123 = ("layer1", "layer2", "layer3")
 def g(name, size, layers=L23, rotation=False):
     return {"name": name, "input_size": size, "layers": layers,
             "crop": True, "rotation": rotation, "tiling": False}
@@ -67,6 +68,25 @@ PLAN = [
     ("G seq8k topk100",   seq(8192, score_pool="topk", score_topk=100), [g("c4g1024", 1024)]),
     ("G seq8k toppct",    seq(8192, score_pool="toppct"),               [g("c4g1024", 1024)]),
     ("G seq8k reweight",  seq(8192, score_pool="reweight"),             [g("c4g1024", 1024)]),
+    # K — tutti i layer del backbone insieme (1+2+3): la vista completa del
+    # backbone sui gemelli di notte e sull'hi-res. VRAM a 1696: ~+0.5-1.2 GB
+    # sul peak di estrazione (L12/L23@1696 girano gia'); se OOM il run logga
+    # e la notte continua. Il 768 legge il delta layer sul gemello forate,
+    # il 1696 quello sull'hi-res che vince su non_forate
+    ("K L123 768",        seq(8192),                      [g("c6L123", 768, L123)]),
+    ("K L123 768 toppct", seq(8192, score_pool="toppct"), [g("c6L123", 768, L123)]),
+    ("K L123 1696",       seq(8192),                      [g("c4g1696L123", 1696, L123)]),
+    # R — varianza del fit sul leader forate: stessa ricetta c6, bank freschi
+    # in namespace dedicato (c6var0-2 — i bank di c6 restano intoccati).
+    # max e toppct sullo stesso bank danno il delta toppct per bank: il dato
+    # dietro lo 0.9603 del leader (i bank esistenti mostrano +0.037/+0.045/
+    # +0.060 costanti, max stabile 0.87-0.90)
+    ("R var0 max",    seq(8192),                      [g("c6var0", 768, L12)]),
+    ("R var0 toppct", seq(8192, score_pool="toppct"), [g("c6var0", 768, L12)]),
+    ("R var1 max",    seq(8192),                      [g("c6var1", 768, L12)]),
+    ("R var1 toppct", seq(8192, score_pool="toppct"), [g("c6var1", 768, L12)]),
+    ("R var2 max",    seq(8192),                      [g("c6var2", 768, L12)]),
+    ("R var2 toppct", seq(8192, score_pool="toppct"), [g("c6var2", 768, L12)]),
     # ritirati: B seq16k (matrice ~1.07 GB, nessun guadagno visto su 8k) e il
     # blocco F (e20/e50 a 1696 — la direzione hi-res è già sotto c6 a e5 con
     # ~7x latenza; epoche alte la allungano senza promettere)
@@ -208,6 +228,11 @@ def merged_plan():
                          [merged_design(d1024, 1024)]),
         ("M seq8k geo_photo", seq(8192, augmentation="geo_photo", aug_seed=AUG_SEED),
                          [merged_design(d1024, 1024)]),
+        # i layer 1+2+3 insieme: il 1696 e' il tentativo (VRAM ~+1.2 GB sul
+        # peak di merged_seq1696, che gira); il 1024 e' il fallback VRAM-safe.
+        # In coda cosi' un OOM non ruba tempo ai bracci che girano per certo
+        ("M seq8k L123",      seq(8192), [merged_design("merged_seq1696L123", 1696, L123)]),
+        ("M seq8k L123 1024", seq(8192), [merged_design("merged_seq1024L123", 1024, L123)]),
     ]
 
 

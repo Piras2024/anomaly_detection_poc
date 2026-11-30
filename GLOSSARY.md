@@ -45,6 +45,29 @@ anello_interno / anelli; see `.scratch/anelli-regions-night-config/spec.md`.
 
 ## Decision
 
+**Anchor run**:
+A condition's top run judged on the anchor seed's original split — the night's
+leader — carried into the split-consistency table as anchor rows: every number
+recomputed at the 5% Operating threshold from its historical scores.csv.
+_Avoid_: baseline run, twin, historical row
+
+**Anchor seed**:
+Seed 42: the dataset preparation's original greedy-20% draw, the fixed reference
+every resplit draw must stay distinct from — and the sanity check's target: the
+greedy at 42 on prep-ordered rows must reproduce the on-disk good split.
+_Avoid_: base seed, original seed
+
+**Collision advance**:
+The distinct-draws tie-break: a resplit draw whose val-tray assignment repeats an
+earlier draw's (or the anchor seed's) has its seed advanced by 1 and recomputes
+until every assignment is pairwise distinct — deterministic and documented.
+_Avoid_: reseed, retry, bump
+
+**Draw**:
+One seeded resplit of a condition's good train/val split: a re-draw of the same
+greedy-20% protocol at a different seed, never a new split design.
+_Avoid_: shuffle, attempt, iteration
+
 **Operating threshold**:
 The score above which an image is rejected, set on validation-good images by the quantile
 rule (default) or the rank rule (the study's official rule).
@@ -65,3 +88,11 @@ _Avoid_: dataset index, CSV, metadata table
 The borderline bucket — images tagged as doubtful or acceptable — scored and reported but
 excluded from training-good and from headline metrics.
 _Avoid_: borderline set, gray bucket
+
+**Resplit**:
+The split-consistency study's redraw of one condition's good in-POC train/val split:
+whole trays reshuffled between train and validation-good by the original greedy-20%
+protocol, the seed the only difference — scrap stays in test, gray and exclusions pass
+through untouched; below 50 val-good the 5% Operating threshold quantile degenerates,
+so a thin draw fails loudly. See `.scratch/split-consistency/spec.md`.
+_Avoid_: re-split, resampling, reseeding
