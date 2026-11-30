@@ -60,10 +60,34 @@ departs from the reuse precedent on purpose"); map
 
 **Blocked by:** 03, 04.
 
-**Status:** claimed
+**Status:** resolved
 
-- [ ] Standalone no-args script, both conditions in order, twins as anchors from cache
-- [ ] Six arms on the frozen night PocConfig, per-variant renamed designs
-- [ ] One run at a time, VRAM freed, cache-hit/refit logged
-- [ ] Δ-table (absolutes + deltas, 5%-threshold FPR) in the log; summary extras carry prep_variant
-- [ ] No verdict/flip/history rewrite; import-safe; Δ-table logic unit-tested on fixtures
+- [x] Standalone no-args script, both conditions in order, twins as anchors from cache
+- [x] Six arms on the frozen night PocConfig, per-variant renamed designs
+- [x] One run at a time, VRAM freed, cache-hit/refit logged
+- [x] Δ-table (absolutes + deltas, 5%-threshold FPR) in the log; summary extras carry prep_variant
+- [x] No verdict/flip/history rewrite; import-safe; Δ-table logic unit-tested on fixtures
+
+## Answer
+
+Standalone no-args `prep_grid.py` at the repo root runs forate then non_forate:
+anchors = the twins (forate `c6` 768/L12, non_forate `c4g1024` 1024/L23) under
+the night-frozen `PocConfig(crop_margin_px=120, coreset 8192×5, max/1-NN, clean
+policy)`, bank served from cache when present (pre-checked via
+`runner.bank_path` + logged); six arms `-pv{variant}` renamed twins; one run at
+a time with a local `free_vram` after each. The Δ-table per condition is logged
+with absolute AUROC / recall-per-family / FPR + deltas vs anchor, carrying both
+the 2%-target FPR from `metrics.json` and the recomputed `fpr_5` from
+`scores.csv`. Summary extras tuples in `night_run.py`/`night_report.py` carry
+`prep_variant`. Import-safety verified from a dataset-free cwd; Δ-table builder
+unit-tested on fixtures in `tests/test_prep_grid_table.py`; no
+verdict/flip/history-rewrite paths. Arm-name safety: `latest_run_dir` matches
+exact design-name tails and the `-pv` separator is never used by study plans,
+so arms/anchors/history cannot collide (pinned by test). Merged as `178fb49`
+into `prep-grid`; suite 329 passed / 2 failed (the two known pre-existing
+night-plan baseline failures). Deviations: (a) local `g()` defaults
+`layers=L23` mirroring `night_run.g`; (b) Δ-table carries both FPRs;
+(c) `bank_precheck` reconstructs recipe + train rows exactly as `runner.run`
+does (informational only; a pre-schema twin bank fails load-time completeness
+into an accepted explicit refit); (d) Δ-table prints only when the anchor run
+completed — failed runs log tracebacks and skip the table.
