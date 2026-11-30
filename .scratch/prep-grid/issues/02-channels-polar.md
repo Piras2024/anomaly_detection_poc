@@ -49,7 +49,7 @@ channels arm widens a contract", Testing Decisions); map
 
 **Blocked by:** 01.
 
-**Status:** open
+**Status:** claimed
 
 - [ ] channels variant: (gray, CLAHE, |Sobel|) stack, per-channel resize, contract widening
 - [ ] polar512 variant: 512×512 unwrap replacing crop+resize, radius→row ordering

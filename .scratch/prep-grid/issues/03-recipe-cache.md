@@ -44,7 +44,7 @@ map `/tmp/kilo/prep-grid-notes/codebase-map.md` §2; pitfalls
 
 **Blocked by:** 01.
 
-**Status:** open
+**Status:** claimed
 
 - [ ] `PocConfig.prep_variant` default "none" + study-values check from the registry
 - [ ] `bank_recipe`/`RECIPE_KEYS`/`runner.run` call-site threading
