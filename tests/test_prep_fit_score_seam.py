@@ -11,7 +11,9 @@ in cache path (recipe hash) and content; the none fit is bit-identical to the
 historical no-kwarg fit call shape, end to end; augmented views compose on
 the variant-prepared originals (the documented order); a variant bank scores
 distinct records against the same synthetic inputs, with an independent
-oracle for the variant score.
+oracle for the variant score — global and tiled, the tiled pin holding the
+prep-consistency contract (a bank can never be scored with mismatched prep)
+whose variant x tiled quality the grid's global arms never exercise.
 
 Gradient-like fixtures, not two-level ones (ticket-04 deviation (d)):
 flatfield needs shading to act on and CLAHE is identity on two-level
@@ -171,6 +173,16 @@ def block_features(prep):
             norm[4:8, 0:4].mean(), norm[4:8, 4:8].mean()]
 
 
+def tiled_block_scores(prep, cell=8):
+    """The BlockMeanExtractor(cell) feature values of a native-resolution
+    tile: channel 0 of the normalized gray, one mean per cell x cell block —
+    the independent oracle for one tile's patch features."""
+    norm = (prep.astype(np.float32) / 255.0 - MEAN[0].item()) / STD[0].item()
+    h, w = prep.shape[0] // cell, prep.shape[1] // cell
+    return [norm[i * cell:(i + 1) * cell, j * cell:(j + 1) * cell].mean()
+            for i in range(h) for j in range(w)]
+
+
 def test_variant_fit_lands_a_distinct_bank_path_and_content():
     # End to end through runner.run: poc.prep_variant reaches the recipe and
     # the fit. Same condition/name/train files, so the two bank files differ
@@ -306,3 +318,60 @@ def test_variant_bank_scores_distinct_from_none_bank_through_the_seam():
         assert [r["row"].rel_path for r in recs] == ["probe_a.png", "probe_b.png"]
     assert [r["score"] for r in none_recs] != [r["score"] for r in flat_recs]
     assert abs(flat_recs[0]["score"] - expected) < TOL
+
+
+def test_tiled_scoring_prepares_rows_with_the_bank_recipe_prep_variant():
+    # spec story 9 on the tiled path: the frame loads through the prep seam
+    # under the loaded bank's own recipe variant (bank.meta, "none" when
+    # absent), so a bank can never be scored with mismatched prep. The grid's
+    # arms are global designs, so variant x tiled QUALITY is unexercised
+    # there — prep consistency is the contract this pins. Oracle: one
+    # 16x16 tile (ts 16, stride 16), cell-8 block means, the default cell-4
+    # fit — the tile score is the max over its blocks of the min distance to
+    # the bank's four prepared block values, bilinear upsampling attaining
+    # the source maxima at the clamped borders, sigma 0 the identity
+    # smoothing.
+    was = scoring.DEVICE
+    scoring.DEVICE = CPU
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            root, df = fit_world(d, n=1)
+            gradient_blob_png(root / "probe.png", lo=50.0, hi=160.0, blob=(2, 3, 80))
+            nan = np.full(1, np.nan)
+            rows = pd.DataFrame({"rel_path": ["probe.png"], "crop_x": nan,
+                                 "crop_y": nan, "crop_w": nan, "rot_deg": nan,
+                                 "bbox_x": nan, "bbox_y": nan, "bbox_d": nan})
+            cfg = {"tiling": True, "tile_size": 16, "tile_stride": 16,
+                   "layers": ["layer2"], "crop": False, "rotation": False}
+            poc, extractor = FakePoc(score_sigma=0), BlockMeanExtractor(cell=8)
+            none_recs = score_rows(rows, root, extractor,
+                                   fit_bank(root, df, e2e_recipe(coreset_size=4,
+                                                                 coreset_epochs=1)),
+                                   cfg, poc)
+            flat_recs = score_rows(rows, root, extractor,
+                                   fit_bank(root, df,
+                                            e2e_recipe(coreset_size=4, coreset_epochs=1,
+                                                       prep_variant="flatfield")),
+                                   cfg, poc)
+            train_r, probe_r = list(df.itertuples())[0], list(rows.itertuples())[0]
+            expected = {}
+            for variant, recs in (("none", none_recs), ("flatfield", flat_recs)):
+                bank_vals = block_features(load_frame(
+                    root / train_r.rel_path, train_r, rotation=False, crop=True,
+                    resize=8, prep_variant=variant))
+                blocks = tiled_block_scores(load_frame(
+                    root / probe_r.rel_path, probe_r, rotation=False, crop=False,
+                    prep_variant=variant))
+                expected[variant] = (max(min(abs(v - b) for b in bank_vals)
+                                         for v in blocks), recs)
+    finally:
+        scoring.DEVICE = was
+    (flat_rec,) = flat_recs
+    assert set(flat_rec) == {"row", "score", "cmap", "latency_ms"}
+    assert np.isnan(flat_rec["latency_ms"])
+    assert flat_rec["row"].rel_path == "probe.png"
+    assert flat_rec["cmap"].shape == (16, 16)  # native resolution of the frame
+    assert flat_recs[0]["score"] != none_recs[0]["score"]  # the fixture separates
+    for oracle, recs in expected.values():
+        (rec,) = recs
+        assert abs(rec["score"] - oracle) < TOL

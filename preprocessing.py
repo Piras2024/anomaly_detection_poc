@@ -189,20 +189,27 @@ def _prep_clahe(arr, row, origin, params):
     return np.clip(v, 0.0, 255.0).astype(np.uint8)
 
 
+def _disc_center(row, d, origin):
+    """Measured piece-disc center in array coordinates, the one derivation
+    the disc geometry variants share: the manifest bbox columns are
+    full-frame, so the center is (bbox_x + d/2, bbox_y + d/2) with radius
+    d/2, translated by the crop origin the seam actually applied."""
+    return (float(row.bbox_x) + d / 2.0 - origin[0],
+            float(row.bbox_y) + d / 2.0 - origin[1])
+
+
 def _prep_flatbg(arr, row, origin, params):
     """Pixels outside the measured piece disc set to the image's own background
     median through the one shared convention (framing.background_median_fill)
-    — never black borders the bank would learn as good appearance. The
-    manifest bbox columns are full-frame coordinates, so the disc center is
-    (bbox_x + bbox_d/2, bbox_y + bbox_d/2) with radius bbox_d/2, translated by
-    the crop origin the seam actually applied into array coordinates. A row
-    without a measured bbox (NaN bbox_d) passes through unchanged — the crop
-    fallback owns that case, flagged upstream by framing."""
+    — never black borders the bank would learn as good appearance. The disc
+    center is _disc_center's (bbox_x + bbox_d/2, bbox_y + bbox_d/2) with
+    radius bbox_d/2. A row without a measured bbox (NaN bbox_d) passes
+    through unchanged — the crop fallback owns that case, flagged upstream by
+    framing."""
     d = float(row.bbox_d)
     if not np.isfinite(d):
         return arr
-    cx = float(row.bbox_x) + d / 2.0 - origin[0]
-    cy = float(row.bbox_y) + d / 2.0 - origin[1]
+    cx, cy = _disc_center(row, d, origin)
     outside = np.hypot(np.arange(arr.shape[1])[None, :] - cx,
                        np.arange(arr.shape[0])[:, None] - cy) > d / 2.0
     out = arr.copy()
@@ -241,12 +248,12 @@ def _prep_polar512(arr, row, origin, params):
     with bilinear interpolation through scipy.ndimage.map_coordinates, a pure
     function of the pixels whose samples past the frame bounds clamp to the
     frame edge; float64 compute, then the study's clip-then-truncate uint8
-    convention. The disc center is (bbox_x + bbox_d/2, bbox_y + bbox_d/2)
-    full-frame — the origin the seam passes is (0, 0) because no crop is
-    applied — and the outer radius the registered crop side over two. A row
-    without a measured bbox or a registered crop raises loudly naming the
-    missing measurement: polar needs the disc, the flatbg passthrough
-    precedent does not extend here."""
+    convention. The disc center is _disc_center's (bbox_x + bbox_d/2,
+    bbox_y + bbox_d/2) full-frame — the origin the seam passes is (0, 0)
+    because no crop is applied — and the outer radius the registered crop
+    side over two. A row without a measured bbox or a registered crop raises
+    loudly naming the missing measurement: polar needs the disc, the flatbg
+    passthrough precedent does not extend here."""
     d = float(row.bbox_d)
     if not np.isfinite(d):
         raise ValueError("polar512 needs the measured piece disc: "
@@ -255,8 +262,7 @@ def _prep_polar512(arr, row, origin, params):
     if not np.isfinite(side) or side <= 0.0:
         raise ValueError("polar512 needs the outer radius: "
                          "row has no registered crop (NaN or non-positive crop_w)")
-    cx = float(row.bbox_x) + d / 2.0 - origin[0]
-    cy = float(row.bbox_y) + d / 2.0 - origin[1]
+    cx, cy = _disc_center(row, d, origin)
     radius = side / 2.0
     theta = 2.0 * np.pi * np.arange(params["angles"]) / params["angles"]
     r = radius * np.arange(params["radii"]) / (params["radii"] - 1)

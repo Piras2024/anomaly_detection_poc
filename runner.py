@@ -276,6 +276,23 @@ def run_design(design, condition, manifest, crop_rects, root, banks_dir,
     return results
 
 
+def bank_recipe_for(condition, cfg, crop_rects, poc):
+    """The bank recipe of one (condition, cfg, poc) experiment: the resolved
+    crop side (the fixed-mode crop rect's width, None otherwise) folded into
+    bank_recipe with the study constants. The one derivation runner.run and
+    prep_grid.bank_precheck both call, so a pre-check can never disagree with
+    the run about the cache key."""
+    rect = crop_rects.get(condition)
+    crop_side = int(rect["w"]) if cfg["crop"] and rect is not None and rect["mode"] == "fixed" else None
+    return bank_recipe(
+        poc.backbone, list(cfg["layers"]), False, rotation=bool(cfg["rotation"]),
+        input_size=cfg["input_size"], crop_mode=poc.crop_mode,
+        crop_margin_px=poc.crop_margin_px, crop_side=crop_side,
+        coreset_size=poc.coreset_size, coreset_epochs=poc.coreset_epochs,
+        augmentation=poc.augmentation, aug_seed=poc.aug_seed, gray_split=poc.gray_split,
+        prep_variant=poc.prep_variant)
+
+
 def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
         poc=None, force_refit=False, keep_maps=None):
     """Run one (condition, name) experiment from a fully-specified cfg (a
@@ -329,15 +346,7 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
             print("WARNING: no image has a valid bolt-hole angle — this condition may have no "
                   "alignment reference (e.g. non_forate); every image is scored unaligned. "
                   "Drop 'rotation' from the design entry for such conditions.")
-    rect = crop_rects.get(condition)
-    crop_side = int(rect["w"]) if cfg["crop"] and rect is not None and rect["mode"] == "fixed" else None
-    recipe = bank_recipe(
-        poc.backbone, list(cfg["layers"]), False, rotation=bool(cfg["rotation"]),
-        input_size=cfg["input_size"], crop_mode=poc.crop_mode,
-        crop_margin_px=poc.crop_margin_px, crop_side=crop_side,
-        coreset_size=poc.coreset_size, coreset_epochs=poc.coreset_epochs,
-        augmentation=poc.augmentation, aug_seed=poc.aug_seed, gray_split=poc.gray_split,
-        prep_variant=poc.prep_variant)
+    recipe = bank_recipe_for(condition, cfg, crop_rects, poc)
     bp = bank_path(banks_dir, condition, name, train_rows.rel_path.tolist(), recipe)
     with open(run_dir / "config.json", "w") as f:
         json.dump({"condition": condition, "cfg_name": name, "config": cfg, "poc": asdict(poc),

@@ -5,9 +5,12 @@ no dataset tree, no GPU, no real runs.
 Two seams, black-box:
 
 - run_row(run_dir, fpr_target=0.05) reads one run dir's metrics.json + scores.csv
-  into one Δ-table row: the metric-dict absolutes plus the FPR recomputed from
-  scores.csv at the 5% operating threshold (evaluation.threshold on the
-  validation-good scores — the night_results.ipynb leaderboard convention).
+  into one Δ-table row: the metric-dict absolutes (the metrics.json fpr
+  labelled fpr_gonogo — the go/no-go FPR at the study's PocConfig.fpr_target)
+  plus the FPR recomputed from scores.csv at fpr_target, labelled after its
+  target (fpr_0.05 at the default) so the column is self-describing
+  (evaluation.threshold on the validation-good scores — the
+  night_results.ipynb leaderboard convention).
 - delta_table(rows) composes the per-condition table: the first row is the
   anchor, every other row carries its deltas against it.
 
@@ -77,24 +80,39 @@ def test_run_row_reads_absolutes_and_recomputes_fpr_at_the_5pct_threshold():
         d = write_run_dir(tmp, "20261130_120000", "forate", "c6",
                           ANCHOR_METRICS, VAL_GOOD, SCRAP)
         assert prep_grid.run_row(d) == {
-            "config": "c6", "auroc": 0.897, "fpr": 0.02, "fpr_5": 0.05,
+            "config": "c6", "auroc": 0.897, "fpr_gonogo": 0.02, "fpr_0.05": 0.05,
             "recall_ammaccatura": 0.3, "recall_bave": 0.08}
 
 
+def test_run_row_labels_the_recomputed_fpr_after_its_target():
+    # the recomputed column is named after fpr_target, never hardcoded: a run
+    # at a different target names its column after that target, while the
+    # metrics.json fpr keeps its own honest label (the go/no-go target's FPR).
+    with tempfile.TemporaryDirectory() as tmp:
+        d = write_run_dir(tmp, "20261130_120000", "forate", "c6",
+                          ANCHOR_METRICS, VAL_GOOD, SCRAP)
+        row = prep_grid.run_row(d, fpr_target=0.02)
+        assert row["fpr_0.02"] == 0.05
+        assert "fpr_0.05" not in row
+        assert row["fpr_gonogo"] == 0.02
+
+
 def test_delta_table_deltas_against_the_anchor_row():
-    anchor = {"config": "c6", "auroc": 0.8977, "fpr": 0.0235, "fpr_5": 0.0521,
+    anchor = {"config": "c6", "auroc": 0.8977, "fpr_gonogo": 0.0235,
+              "fpr_0.05": 0.0521,
               "recall_bave": 0.08, "recall_ammaccatura": 0.3}
-    arm = {"config": "c6-pvclahe", "auroc": 0.9123, "fpr": 0.019, "fpr_5": 0.0489,
+    arm = {"config": "c6-pvclahe", "auroc": 0.9123, "fpr_gonogo": 0.019,
+           "fpr_0.05": 0.0489,
            "recall_bave": 0.126, "recall_ammaccatura": 0.4, "recall_graffio": 0.55}
     df = prep_grid.delta_table([anchor, arm])
-    assert list(df.columns) == ["config", "auroc", "fpr", "fpr_5",
+    assert list(df.columns) == ["config", "auroc", "fpr_gonogo", "fpr_0.05",
                                 "recall_ammaccatura", "recall_bave", "recall_graffio",
-                                "d_auroc", "d_fpr", "d_fpr_5",
+                                "d_auroc", "d_fpr_gonogo", "d_fpr_0.05",
                                 "d_recall_ammaccatura", "d_recall_bave", "d_recall_graffio"]
     a, r = df.iloc[0], df.iloc[1]
     assert a["config"] == "c6" and r["config"] == "c6-pvclahe"
     assert r["d_auroc"] == 0.0146 and a["d_auroc"] == 0.0
-    assert r["d_fpr"] == -0.0045 and r["d_fpr_5"] == -0.0032
+    assert r["d_fpr_gonogo"] == -0.0045 and r["d_fpr_0.05"] == -0.0032
     assert r["d_recall_bave"] == 0.046 and r["d_recall_ammaccatura"] == 0.1
     assert pd.isna(a["recall_graffio"]) and pd.isna(a["d_recall_graffio"])
     assert r["recall_graffio"] == 0.55
