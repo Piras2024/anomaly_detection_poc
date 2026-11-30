@@ -3,7 +3,7 @@
 Data: 2026-11-30 · Provenienza: grilling 2026-11-30 (tre round di frontiera, tutti i
 rami confermati dall'utente; i fatti citati — inerzia del seed di fit, assenza di scrap
 in val, struttura a tray — verificati sul manifest e nei moduli)
-Status: ready-for-agent
+Status: resolved
 
 ---
 
