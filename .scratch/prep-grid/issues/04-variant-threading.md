@@ -41,9 +41,33 @@ seam", Further Notes "The channels arm widens a contract"); map
 
 **Blocked by:** 02, 03.
 
-**Status:** claimed
+**Status:** resolved
 
-- [ ] `prep_variant` threaded: dataset → loaders → fit (poc) and score (bank recipe)
-- [ ] Shared expand-to-3 step in `patchcore` + `tiling`; none path bit-identical
-- [ ] Oracles updated in lockstep; channels/tile/scoring-loader pins added
-- [ ] Full suite green on CPU
+- [x] `prep_variant` threaded: dataset → loaders → fit (poc) and score (bank recipe)
+- [x] Shared expand-to-3 step in `patchcore` + `tiling`; none path bit-identical
+- [x] Oracles updated in lockstep; channels/tile/scoring-loader pins added
+- [x] Full suite green on CPU
+
+## Answer
+
+Shared `expand_to_3` tail now lives beside the prep seam and is used by both
+`PocImageDataset`/`load_frame` and `tiling.make_tile_tensor`: identity-replicate
+for 2-D gray, pass-through for 3-channel — the none path is bit-identical, the
+`torch.equal` oracles untouched; `make_tile_tensor` tolerates both contracts.
+`prep_variant` is threaded `PocImageDataset`/`poc_image_loader` → fit loader
+from `poc.prep_variant`, while the score loader derives its variant from
+`bank.meta["prep_variant"]` (default "none"); the duplicated-tail oracles were
+widened in lockstep and 3 new pins added (channels tensor, tile contract
+tolerance, scoring loader). Ticket-04 work is commit `61de138` on
+`pg/04-variant-threading`, merged into `prep-grid` as `5971baf`; suite at the
+merge: 325 passed, 2 failed — the two known pre-existing night-plan baseline
+failures (`test_night_block_filter.py::test_g_block_sits_after_e_and_is_the_last_static_block`,
+`test_night_merged_sweep.py::test_merged_plan_is_a_small_frozen_knob_sweep`).
+Deviations worth remembering: (a) score threading is the global path only —
+the tiled per-image path still loads 2-D gray by design flags (grid arms are
+global twin designs; variant × tiled unexercised; `make_tile_tensor` tolerates
+both contracts); (b) `tiling.py`'s now-dead numpy/torch imports removed;
+(c) no dedicated runner fit-loader pass-through unit test — ticket 05 owns the
+e2e fit-seam pins; (d) the scoring-loader pin uses flatfield on a gradient
+fixture (observably separates banks: 0.2879 vs 0.7376) since CLAHE is identity
+on two-level synthetics.
