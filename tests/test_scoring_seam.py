@@ -15,12 +15,15 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
+from PIL import Image
 from scipy import ndimage
 
 from patchcore import MEAN, STD, MemoryBank
 import scoring
+from preprocessing import load_frame
 from scoring import score_rows
 from seam_testkit import BlockMeanExtractor, write_lr_png
+from tiling import make_tile_tensor
 
 CPU = torch.device("cpu")
 # This suite's contract is CPU-only; the seam defaults to patchcore.DEVICE,
@@ -78,6 +81,50 @@ def global_cfg(input_size=8):
 def tiled_cfg(tile_size=8, tile_stride=8):
     return {"tiling": True, "tile_size": tile_size, "tile_stride": tile_stride,
             "layers": ["layer2"], "crop": False, "rotation": False}
+
+
+def test_make_tile_tensor_expands_gray_and_passes_prep_variant_stacks_through():
+    # the shared expand-to-3 tail: 2-D gray replicates bit-identically to the
+    # historical tail, a (3, H, W) prep-variant stack normalizes per channel.
+    tile = np.full((4, 4), 200, dtype=np.uint8)
+    t_gray = make_tile_tensor(tile)
+    assert t_gray.shape == (1, 3, 4, 4)
+    gray = torch.from_numpy(tile.astype(np.float32) / 255.0).unsqueeze(0).repeat(3, 1, 1)
+    assert torch.equal(t_gray, ((gray - MEAN) / STD).unsqueeze(0))
+    stack = np.stack([np.full((4, 4), v, dtype=np.uint8) for v in (10, 128, 250)])
+    t_stack = make_tile_tensor(stack)
+    assert t_stack.shape == (1, 3, 4, 4)
+    channels = torch.from_numpy(stack.astype(np.float32) / 255.0)
+    assert torch.equal(t_stack, ((channels - MEAN) / STD).unsqueeze(0))
+
+
+def test_global_scoring_prepares_rows_with_the_bank_recipe_prep_variant():
+    # spec story 9: a bank can never be scored with mismatched prep — the
+    # seam's loader prepares the rows under the loaded bank's own recipe
+    # variant (bank.meta, "none" when the key is absent), not under cfg/poc.
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        yy, xx = np.mgrid[0:480, 0:640]
+        arr = (100.0 + 60.0 * xx / 640.0 + 30.0 * yy / 480.0).astype(np.uint8)
+        Image.fromarray(arr, mode="L").save(root / "img_0.png")  # flatfield flattens it
+        rows = manifest_rows("img_0.png")
+        extractor, cfg, poc = (BlockMeanExtractor(cell=4), global_cfg(),
+                               FakePoc(score_sigma=0))
+        plain = one_patch_bank()  # meta without the key scores as "none"
+        flat = one_patch_bank()
+        flat.meta = {**flat.meta, "prep_variant": "flatfield"}
+        plain_score = score_rows(rows, root, extractor, plain, cfg, poc)[0]["score"]
+        flat_score = score_rows(rows, root, extractor, flat, cfg, poc)[0]["score"]
+        assert flat_score != plain_score
+        # independent oracle: block features of the variant-prepared gray
+        (r,) = rows.itertuples()
+        prepared = load_frame(root / r.rel_path, r, rotation=False, crop=True,
+                              resize=8, prep_variant="flatfield")
+        norm = (prepared.astype(np.float32) / 255.0 - MEAN[0].item()) / STD[0].item()
+        blocks = (norm[0:4, 0:4].mean(), norm[0:4, 4:8].mean(),
+                  norm[4:8, 0:4].mean(), norm[4:8, 4:8].mean())
+        patch = norm_gray(128.0)
+        assert abs(flat_score - max(abs(b - patch) for b in blocks)) < TOL
 
 
 def test_global_records_exact_shape_score_and_rows():
