@@ -30,7 +30,7 @@ seam"); map `/tmp/kilo/prep-grid-notes/codebase-map.md` §3, §6; pitfalls
 
 **Blocked by:** 03, 04.
 
-**Status:** open
+**Status:** claimed
 
 - [ ] Variant fit → distinct bank path + content
 - [ ] None-variant fit bit-identical end to end

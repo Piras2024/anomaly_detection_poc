@@ -355,7 +355,8 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
         bank = load_bank(bp, expected_recipe=recipe)
     else:
         fit_loader = poc_image_loader(train_rows, S, root,
-                                      rotation=bool(cfg["rotation"]))
+                                      rotation=bool(cfg["rotation"]),
+                                      prep_variant=poc.prep_variant)
         bank = MemoryBank().fit(extractor, fit_loader, recipe=recipe)
         save_bank(bank, bp)
 

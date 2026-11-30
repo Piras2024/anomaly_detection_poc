@@ -159,12 +159,15 @@ def _score_rows_global(rows, root, extractor, bank, cfg, poc):
     """Global path: dataset -> loader -> batched forward -> one batched k-NN
     pass for the whole batch (bank.score_batch) -> batched GPU upsampling ->
     one host transfer per batch -> per-image gaussian smoothing -> pool.
-    Batched forward and batched k-NN/upsampling are attributed evenly across
-    their images (time / batch size); each image adds its own smoothing time.
-    This path only measures: the warmup NaN on the first record is applied
-    once in score_rows."""
+    The loader prepares the rows under the bank's own recipe prep variant
+    (bank.meta, "none" when absent), so a bank can never be scored with
+    mismatched prep. Batched forward and batched k-NN/upsampling are
+    attributed evenly across their images (time / batch size); each image
+    adds its own smoothing time. This path only measures: the warmup NaN on
+    the first record is applied once in score_rows."""
     S = cfg["input_size"]
-    loader = poc_image_loader(rows, S, root, rotation=bool(cfg["rotation"]))
+    loader = poc_image_loader(rows, S, root, rotation=bool(cfg["rotation"]),
+                              prep_variant=bank.meta.get("prep_variant", "none"))
     out = []
     for x, idx in tqdm(loader, desc="score", unit="img", leave=False):
         t0 = time.perf_counter()

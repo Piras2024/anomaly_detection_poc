@@ -10,10 +10,13 @@ An augmented recipe streams the fit-time views through the same path: epoch 1
 the clean prepared originals, epochs 2+ one fresh view per image per epoch
 (preprocessing.augment_view, drawn from the recipe's aug_seed).
 
-Grayscale input is replicated to 3 ImageNet-normalized channels (data are
-8-bit gray). Every frame is prepared by one call into
+Grayscale input is expanded to 3 ImageNet-normalized channels through one
+shared pure tail — 2-D gray replicates to three identical channels, a (3, H, W)
+prep-variant stack passes through (data are 8-bit gray; the channels variant
+supplies the stack). Every frame is prepared by one call into
 preprocessing.load_frame — decode, canonical rotation to the bolt-hole
-orientation, registered crop, square resize (the prep-time rule's owner).
+orientation, registered crop, prep variant, square resize (the prep-time
+rule's owner).
 Every bank carries its bank recipe — the prep-time rule
 its data was prepared under plus its fit parameters (backbone, layers, tiling,
 rotation, geometry, crop, tile pad, framing pipeline version, coreset size +
@@ -59,10 +62,23 @@ def set_seed(seed=42):
     torch.set_num_threads(max(1, os.cpu_count() or 1))
 
 
+def expand_to_3(arr):
+    """Expand a prepared frame to the (3, H, W) float tensor the ImageNet
+    normalization consumes: 2-D gray replicates to three identical channels —
+    bit-identical to the historical replication tail — and a (3, H, W)
+    prep-variant stack passes through unreplicated. The one shared tail both
+    normalization sites run (PocImageDataset and tiling.make_tile_tensor), so
+    every consumer tolerates the seam's widened return contract."""
+    t = torch.from_numpy(arr.astype(np.float32) / 255.0)
+    return t.unsqueeze(0).repeat(3, 1, 1) if t.ndim == 2 else t
+
+
 class PocImageDataset(Dataset):
     """Gray PNGs (optional registered crop, optional canonical-rotation warp)
-    resized to a square input, 3-channel normalized. Returns (tensor,
-    positional index).
+    prepared under `prep_variant` (a registered preprocessing.PREP_VARIANTS
+    name; the channels variant returns a (3, H, W) stack the shared
+    expand-to-3 tail passes through), resized to a square input, 3-channel
+    normalized. Returns (tensor, positional index).
 
     Fit-time views compose here, after the prep-time rule and before
     normalization, when a view policy is configured (the fit path only —
@@ -73,7 +89,8 @@ class PocImageDataset(Dataset):
     loaders are never configured for views."""
 
     def __init__(self, rows, input_size, root, mean=None, std=None,
-                 frame_w=FRAME_W, frame_h=FRAME_H, rotation=False):
+                 frame_w=FRAME_W, frame_h=FRAME_H, rotation=False,
+                 prep_variant="none"):
         self.rows = list(rows.itertuples())
         self.size = input_size
         self.root = Path(root)
@@ -81,6 +98,7 @@ class PocImageDataset(Dataset):
         self.std = STD if std is None else std
         self.frame_w, self.frame_h = frame_w, frame_h
         self.rotation = rotation
+        self.prep_variant = prep_variant
         self.augmentation, self.aug_seed, self.epoch = "none", None, 1
 
     def __len__(self):
@@ -101,11 +119,11 @@ class PocImageDataset(Dataset):
     def __getitem__(self, i):
         r = self.rows[i]
         arr = load_frame(self.root / r.rel_path, r, rotation=self.rotation, crop=True,
-                         resize=self.size)
+                         resize=self.size, prep_variant=self.prep_variant)
         if self.augmentation != "none" and self.epoch > 1:
             arr = augment_view(arr, self.augmentation,
                                view_seed(self.aug_seed, i, self.epoch))
-        t = torch.from_numpy(arr.astype(np.float32) / 255.0).unsqueeze(0).repeat(3, 1, 1)
+        t = expand_to_3(arr)
         return (t - self.mean) / self.std, i
 
 
@@ -113,16 +131,19 @@ FORWARD_BATCH = 8
 FORWARD_REF_SIZE = 1024  # FORWARD_BATCH is calibrated at this input size
 
 
-def poc_image_loader(rows, input_size, root, rotation=False, batch_size=None):
+def poc_image_loader(rows, input_size, root, rotation=False, batch_size=None,
+                     prep_variant="none"):
     """DataLoader over PocImageDataset with the study's canonical batching:
     FORWARD_BATCH images per forward at FORWARD_REF_SIZE, scaled ~quadratically
     for other input sizes so activation memory stays bounded (8 @ 1024,
     3 @ 1696), in manifest order, no workers. The batch size is shared by the
     bank fit and the scoring seam because latency attribution divides the
-    forward time by it."""
+    forward time by it; the prep variant names the registered
+    preprocessing.PREP_VARIANTS rule the frames are prepared under."""
     if batch_size is None:
         batch_size = max(1, round(FORWARD_BATCH * (FORWARD_REF_SIZE / input_size) ** 2))
-    return DataLoader(PocImageDataset(rows, input_size, root, rotation=rotation),
+    return DataLoader(PocImageDataset(rows, input_size, root, rotation=rotation,
+                                      prep_variant=prep_variant),
                       batch_size=batch_size, num_workers=0, shuffle=False)
 
 

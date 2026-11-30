@@ -79,9 +79,13 @@ def fit_bank(root, df, recipe, loader=None, device=None):
                                                 recipe=recipe)
 
 
-def normalized(gray):
-    """The documented grayscale-to-3-channel ImageNet normalization tail."""
-    t = torch.from_numpy(gray.astype(np.float32) / 255.0).unsqueeze(0).repeat(3, 1, 1)
+def normalized(prep):
+    """The documented expand-to-3 ImageNet normalization tail: 2-D gray
+    replicates to three identical channels, a (3, H, W) prep-variant stack
+    passes through."""
+    t = torch.from_numpy(prep.astype(np.float32) / 255.0)
+    if t.ndim == 2:
+        t = t.unsqueeze(0).repeat(3, 1, 1)
     return (t - MEAN) / STD
 
 
