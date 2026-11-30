@@ -21,7 +21,7 @@ from evaluation import TRAIN_GOOD_TAILS, VAL_GOOD_TAILS
 
 AUROC_MIN, RECALL_MIN, FPR_MAX = 0.95, 0.90, 0.02  # go/no-go (GLOSSARY.md)
 POC_KEYS = ("coreset_size", "coreset_epochs", "augmentation", "aug_seed", "gray_split",
-            "score_sigma")
+            "prep_variant", "score_sigma")
 
 
 def find_out():
