@@ -41,7 +41,7 @@ seam", Further Notes "The channels arm widens a contract"); map
 
 **Blocked by:** 02, 03.
 
-**Status:** open
+**Status:** claimed
 
 - [ ] `prep_variant` threaded: dataset → loaders → fit (poc) and score (bank recipe)
 - [ ] Shared expand-to-3 step in `patchcore` + `tiling`; none path bit-identical

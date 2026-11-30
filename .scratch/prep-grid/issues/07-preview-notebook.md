@@ -36,7 +36,7 @@ Implementation Decision "Preview notebook", stories 24-27); map
 
 **Blocked by:** 02.
 
-**Status:** open
+**Status:** claimed
 
 - [ ] Notebook imports seam + registry, zero duplicated prep logic
 - [ ] 4×3 samples per condition at seed 42, twin input sizes, polar at 512
