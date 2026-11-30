@@ -25,7 +25,7 @@ integration branch).
 
 **Blocked by:** 02.
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 - [ ] New glossary entry for the per-image draw, on its own terms
 - [ ] Resplit entry verified tray-scoped, unchanged in meaning
