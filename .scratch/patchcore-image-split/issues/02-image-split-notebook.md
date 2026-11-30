@@ -74,7 +74,7 @@ Implementation Decisions, Further Notes); cell dumps
 
 **Blocked by:** 01.
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 - [ ] Twin notebook at repo root, outputs cleared, all template sections intact except §3
 - [ ] `SPLIT_SEED = 42` knob, one draw, separate from `runner.set_seed`
