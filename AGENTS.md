@@ -11,3 +11,8 @@ Default five canonical triage labels (`needs-triage`, `needs-info`, `ready-for-a
 ### Domain docs
 
 Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.
+
+### FP pass
+
+Demoting notebook §7 false positives to borderline (or qa_excluded) — resolve,
+re-key, move, re-pin: see `.kilo/skill/fp-pass/SKILL.md`.
