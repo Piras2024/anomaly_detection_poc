@@ -6,8 +6,10 @@ __pycache__/
 
 # Data & generated artifacts
 dataset/
+dataset.zip
 poc_output/
 runs_archive/
+banks_archive/
 output.png
 
 # Notebooks
@@ -15,3 +17,6 @@ output.png
 
 # Agent worktrees
 .worktrees/
+
+# Agent Manager local session state
+.kilo/agent-manager.json
