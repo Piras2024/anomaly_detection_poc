@@ -7,6 +7,7 @@ type + regex match). Tests written this way run unchanged under real pytest
 once it joins the environment (`python -m pytest tests`)."""
 import importlib.util
 import inspect
+import os
 import re
 import sys
 import traceback
@@ -42,7 +43,11 @@ def _load_module(path, name):
 
 def main(argv):
     here, repo = Path(__file__).resolve().parent, Path(__file__).resolve().parent.parent
-    for p in (repo, here):
+    # the offline suite runs single-process: the fixture worlds are a handful
+    # of tiny PNGs and gain nothing from prep worker forks (set
+    # POC_LOADER_WORKERS explicitly to exercise the multi-worker loader here)
+    os.environ.setdefault("POC_LOADER_WORKERS", "0")
+    for p in (repo, repo / "seqpatchcore", here):
         if str(p) not in sys.path:
             sys.path.insert(0, str(p))
     files = []
