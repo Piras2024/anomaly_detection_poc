@@ -18,9 +18,9 @@ per User Story 18 the committed file starts with cleared outputs.
 
 What the run must show (all loud, from the spec):
 
-- The seam's asserts pass on the real manifest (forate good count 686
-  pinned; sizes conserved 473/213; the notebook's drawn-vs-on-disk assert
-  green).
+- The seam's asserts pass on the real manifest (forate good count 664
+  pinned — re-pin post fp/fn pass; sizes conserved 473/191; the notebook's
+  drawn-vs-on-disk assert green).
 - The audit CSV `poc_output/split_assignments_image_seed42.csv` written
   (rel_path → split, the condition's in-POC rows) and NOTHING else new in
   `poc_output/` beyond the framing cache.
@@ -46,7 +46,9 @@ night_20261130_004126_summary.csv).
 **Status:** ready-for-human — OPERATOR HANDOFF (2026-11-30 ~18:00): run blocked by a
 concurrent fp/fn reclassification pass mutating `dataset/` + `poc_output/manifest.csv`
 in the main checkout; see evidence below. GPU healthy and free throughout; asserts not
-weakened, notebook untouched.
+weakened, notebook untouched. **Sbloccato 2026-11-30 ~23:15 (opzione 1): re-pin
+eseguito sui conti settled (664/191/473, non_forate 926), suite verde — il notebook è
+rilanciabile con il comando in fondo.**
 
 - [ ] Twin executed end to end on GPU without assert failures — **NOT DONE: operator handoff** (3 attempts died in cell 5, before any GPU work; the seam pin did its job, see below)
 - [ ] Audit CSV written; no extra poc_output writes; glob untouched — **NOT DONE: run never reached the audit write**
@@ -87,6 +89,32 @@ there, env resolution only, not a study issue).
    (night banks/runs/metrics were built on the 686 state).
 2. Quiesce/revert the fp/fn pass to the pinned state (`.bak_fpfn_20261130` manifest +
    framing backups, `verify_restore.py` pattern), then rerun this ticket as written.
+
+**RISOLTO — opzione 1 eseguita (2026-11-30 ~23:15, operatore):** re-pin allo stato
+post-pass, con i numeri **settled** (la pass aveva ancora mosso 3 righe val dopo il
+censimento delle 17:32: forate 661 → 664; lo stato finale è quello sotto).
+
+- Stato post-pass verificato (census 2026-11-30 ~23:14, stabile dal manifest 18:16,
+  ~5h): forate good in-POC **664** (train 473 / val 191), non_forate good in-POC
+  **926** (train 601 / val 325); scrap invariati (177 / 125); borderline/gray 39 / 61
+  (= le good demozze: solo righe val, entrambe le condizioni). Coerenza disco:
+  0 rel_path mancanti su 2005 righe, 0 duplicati. La pass ha demozzo solo good **val**
+  (forate 213 → 191, non_forate 362 → 325; train intatto 473 / 601).
+- File re-pinnati: `intake.RESPLIT_GOOD_COUNTS` = {"forate": 664, "non_forate": 926}
+  (+ nota di re-pin nel commento, docstring "(today 191/664)"); fixture replica dei
+  due test gemelli risistemate (tray val forate 191, N_I 202, gray 39/61;
+  `VAL_FRAC = 191/664`; size conservation 473/191; off-spec assert "665"); le
+  aspettative greedy derivate a mano sono risultate **invariate** (stesso ordine di
+  visita dei tray: forate seed 1→F_D, 2→F_B, 42→AR; distinct_resplits [1,2,5] e
+  [1,3,4]; solo il target nel commento 137 → 132); spec aggiornata (473/191,
+  ~29%, val_frac ≈ 0.2877) con nota di re-pin e caveat sui reference artifacts.
+- Suite: **352 passed, 2 failed** — i due fallimenti sono i pre-esistenti
+  `test_night_block_filter` / `test_night_merged_sweep` (block structure di
+  night_run, documentati nel ticket 01 di split-consistency come non
+  riproducentisi nei worktree; nessuna relazione con i pin).
+- Caveat attivo: i bank/run/metriche notturni di riferimento
+  (`night_20261130_004126`) restano nello stato **pre-pass** (686/213) — i confronti
+  del gemello attraversano ora sia split diversi sia il re-pin.
 
 Staged in the worktree (all gitignored): `poc_output/` holds own copies of manifest.csv
 + framing.csv (pre-pass bak state) and crop_rects.json; `dataset` symlink → main tree.

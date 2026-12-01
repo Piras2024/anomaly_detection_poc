@@ -102,8 +102,17 @@ def main():
     n_val = int(((f.subset == "good") & (f.split == "val")).sum())
     test_counts = f[f.subset == "scrap"].defect.value_counts().to_dict()
     known = {"bave": 91, "ammaccatura": 59, "graffio": 27}
-    ok = (n_train, n_val) == (473, 213) and all(test_counts.get(d, 0) == n for d, n in known.items())
-    print(f"forate: train={n_train} (attesi 473) | val={n_val} (attesi 213) | test={test_counts}")
+    # val=190: nel tree dello zip 22 good sono in borderline (val+gray = 230,
+    # come nel manifest originale 213+17); il confine val/gray e' cambiato e
+    # le pass di riclassifica hanno ritirato altro good (val 191 -> 190 alla
+    # quarta §7 pass). 432 = train dopo le sei pass di riclassifica
+    # (fp/fn 2026-11-30: good 686 -> 664, val 213 -> 191; le §7 FP pass del
+    # gemello image-split: 664 -> 654 -> 644 -> 634 -> 624, l'ultima con
+    # 1 FP on-disk-val; train 473 -> 463 -> 453 -> 443 -> 434; un'ulteriore
+    # pass 2026-12-01 bak_20261201d_reclass_fp: 2 FP on-disk-train in vasca
+    # AR230907153245, good 624 -> 622, train 434 -> 432).
+    ok = (n_train, n_val) == (432, 190) and all(test_counts.get(d, 0) == n for d, n in known.items())
+    print(f"forate: train={n_train} (attesi 432) | val={n_val} (attesi 190) | test={test_counts}")
     if not ok:
         sys.exit("CONTEGGGI DIVERSI DAGLI ATTESI — ispezionare prima di usare il manifest")
 

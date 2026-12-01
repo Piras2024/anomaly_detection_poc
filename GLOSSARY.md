@@ -75,8 +75,9 @@ condition's good in-POC train/val split image by image (i.i.d., no tray constrai
 same-tray images may straddle train and val — the tray-correlation effect is exactly
 what the twin measures). Sizes stay pinned to the on-disk split via the derived val_frac,
 the seam is the pure `resplit_good_per_image` in `intake.py`, and the audit CSV
-`poc_output/split_assignments_image_seed42.csv` sits deliberately outside the
-`split_assignments_seed*.csv` glob `split_consistency.ipynb` audits — a new split design
+`.kilo/skill/fp-pass/split_assignments_image_seed42.csv` (kept next to the fp-pass skill,
+moved out of `poc_output/`) sits deliberately outside the
+`split_assignments_seed*.csv` glob `experiments_archive/split_consistency.ipynb` audits — a new split design
 on its own terms. See `.scratch/patchcore-image-split/spec.md`.
 _Avoid_: per-image resplit, image resplit, shuffled split
 

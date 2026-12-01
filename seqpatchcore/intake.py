@@ -291,7 +291,102 @@ def build_merged_manifest(manifest, seed=42):
 # MERGED_VAL_GOOD precedent — a drifted dataset fails here, loudly) and the
 # val-good floor under which the 5% quantile degenerates (the guard applies
 # to every condition, pinned or not).
-RESPLIT_GOOD_COUNTS = {"forate": 686, "non_forate": 963}
+# Re-pinned 2026-11-30 (operator decision, ticket 04) after the fp/fn
+# reclassification pass settled: it demoted val-good rows only — forate
+# 686 -> 664 (val 213 -> 191, train 473 untouched), non_forate 963 -> 926
+# (val 362 -> 325, train 601 untouched). Verified manifest/disk consistent
+# (every rel_path resolves, no duplicates) and count-stable over ~5 hours.
+# Re-pinned again 2026-11-30 after the image-split twin's FP pass (§7,
+# bank masked8192 · masked_toppct @ p95): 10 good demoted to borderline —
+# drawn-val rows the on-disk split marks train — forate 664 -> 654 (train
+# 473 -> 463, val 191 unchanged), non_forate untouched.
+# Re-pinned 2026-12-01 after the second §7 FP pass (same variant on the
+# re-executed notebook): 10 more drawn-val / on-disk-train good demoted to
+# borderline — forate 654 -> 644 (train 463 -> 453, val 191 unchanged),
+# non_forate untouched. Verified manifest/disk consistent (0 rel_path
+# missing, no duplicates).
+# Re-pinned 2026-12-01 (fourth §7 FP pass, read off the saved notebook's §7
+# overlays — fp_pick masked8192 · masked_toppct, soglia 15.29 @ p95): 10 more
+# good demoted to borderline — forate 634 -> 624 (train 443 -> 434, val 191
+# -> 190: for the first time one FP was on-disk-val), non_forate untouched.
+# Verified manifest/disk consistent (0 rel_path missing, no duplicates).
+# Re-pinned 2026-12-01 (§7 FP pass on the non_forate twin, read off the
+# executed notebook's kernel — fp_pick masked8192 · masked_toppct, soglia
+# 18.9799 @ p95): 17 good demoted to borderline — drawn-val rows, 13
+# on-disk-train and 4 on-disk-val — non_forate 926 -> 909 (train 601 -> 588,
+# val 325 -> 321). Verified manifest/disk consistent (0 rel_path missing,
+# no duplicates, framing re-keyed in place).
+# Re-pinned 2026-12-01 (fifth §7-series FP pass, bak_20261201d_reclass_fp —
+# 2 more on-disk-train good demoted to borderline, both in tray
+# AR230907153245, re-keyed into dataset/forate/borderline in place —
+# forate 624 -> 622 (train 434 -> 432, val 190 unchanged), non_forate
+# untouched. Verified manifest/disk consistent (0 rel_path missing,
+# no duplicates, 2005 rows).
+# Re-pinned 2026-12-01 (§7-series FP pass on the non_forate twin —
+# fp_pick masked8192 · masked_toppct, the §28/§29 rescore-only masked_toppct
+# listing, soglia 18.1389 @ p95): 17 good demoted to borderline — 12
+# on-disk-train and 5 on-disk-val — non_forate 909 -> 892 (train 588 ->
+# 576, val 321 -> 316), re-keyed into dataset/non_forate/borderline in
+# place. Verified manifest/disk consistent (0 rel_path missing, no
+# duplicates, framing re-keyed in place).
+# Re-pinned 2026-12-01 (sixth §7-series FP pass, first FP only of the saved
+# forate notebook's §7 overlays — fp_pick masked8192 · masked_toppct, soglia
+# 15.17 @ p95, score 16.6): 1 more on-disk-train good demoted to borderline,
+# tray AR230907153245 (Pos175), re-keyed into dataset/forate/borderline in
+# place — forate 622 -> 621 (train 432 -> 431, val 190 unchanged), non_forate
+# untouched. Verified manifest/disk consistent (0 rel_path missing, no
+# duplicates, framing re-keyed in place).
+# Re-pinned 2026-12-01 (§7 FP pass on the saved non_forate masked_only twin —
+# fp_pick masked8192 · masked_toppct, soglia 18.18 @ p95, read off the saved
+# notebook's §7 overlays): 16 good demoted to borderline — 12 on-disk-train
+# and 4 on-disk-val, 7 of them in tray AR230524145022 — re-keyed into
+# dataset/non_forate/borderline in place — non_forate 892 -> 876 (train 576
+# -> 564, val 316 -> 312). Verified manifest/disk consistent (0 rel_path
+# missing, no duplicates, 2005 rows, framing re-keyed in place).
+# Re-pinned 2026-12-01 (§7 FP pass on the saved forate masked_only twin, first
+# two FPs only — fp_pick masked8192 · masked_toppct, soglia 15.30 @ p95, read
+# off the saved notebook's §7 overlays): 2 more on-disk-train good demoted to
+# borderline, trays AR230523154946 (Pos225, score 17.9) and AR230907153245
+# (Pos101, score 16.9), re-keyed into dataset/forate/borderline in place —
+# forate 621 -> 619 (train 431 -> 429, val 190 unchanged), non_forate
+# untouched. Verified manifest/disk consistent (0 rel_path missing, no
+# duplicates, 2005 rows, framing re-keyed in place).
+# Re-pinned 2026-12-01 (§7 FP pass on the saved non_forate masked_only twin —
+# fp_pick masked8192 · masked_toppct, soglia 17.71 @ p95, read off the saved
+# notebook's §7 overlays): 16 good demoted to borderline — 15 on-disk-train
+# and 1 on-disk-val, 6 of them in tray AR231025101947 — re-keyed into
+# dataset/non_forate/borderline in place — non_forate 876 -> 860 (train 564
+# -> 549, val 312 -> 311), forate untouched. Verified manifest/disk
+# consistent (0 rel_path missing, no duplicates, 2005 rows, framing re-keyed
+# in place).
+# Re-pinned 2026-12-01 (second §7 FP pass on the re-executed non_forate
+# masked_only twin — fp_pick masked8192 · masked_toppct, soglia 17.68 @ p95,
+# read off the saved notebook's §7 overlays): 16 more good demoted to
+# borderline — 13 on-disk-train and 3 on-disk-val, 6 of them in tray
+# AR230524145022 — re-keyed into dataset/non_forate/borderline in place —
+# non_forate 860 -> 844 (train 549 -> 536, val 311 -> 308), forate
+# untouched. Verified manifest/disk consistent (0 rel_path missing, no
+# duplicates, 2005 rows, framing re-keyed in place).
+# Re-pinned 2026-12-01 (third §7 FP pass on the re-executed non_forate
+# masked_only twin — fp_pick masked8192 · masked_toppct, soglia 17.40 @ p95,
+# read off the saved notebook's §7 overlays): 3 good demoted — the first FP
+# (score 25.1) is a ring severely out of position, re-keyed to
+# dataset/qa_excluded/out_of_position/non_forate and out of the in-POC pool
+# (qa_flags out_of_position, split excluded), the second (22.8) and third
+# (22.7) demoted to borderline, re-keyed into
+# dataset/non_forate/borderline in place — all three on-disk-train —
+# non_forate 844 -> 841 (train 536 -> 533, val 308 unchanged), forate
+# untouched. Verified manifest/disk consistent (0 rel_path missing, no
+# duplicates, 2005 rows, framing re-keyed in place).
+# Re-pinned 2026-12-01 (fourth §7 FP pass on the re-executed non_forate
+# masked_only twin — fp_pick masked8192 · masked_max, soglia 16.22 @ p95,
+# read off the saved notebook's §7 overlays): 2 more on-disk-train good
+# demoted to borderline (scores 18.5 and 17.3), re-keyed into
+# dataset/non_forate/borderline in place — non_forate 841 -> 839 (train 533
+# -> 531, val 308 unchanged), forate untouched. Verified manifest/disk
+# consistent (0 rel_path missing, no duplicates, 2005 rows, framing
+# re-keyed in place).
+RESPLIT_GOOD_COUNTS = {"forate": 619, "non_forate": 839}
 
 RESPLIT_MIN_VAL_GOOD = 50
 
@@ -403,9 +498,10 @@ def resplit_good_per_image(manifest, condition, seed, val_frac):
     (in-POC good currently marked train/val — on the real manifest every
     good row, prep assigns them all) are sorted by rel_path before
     random.Random(seed) shuffles them, the first round(n_good * val_frac)
-    join val and the rest stay train; val_frac is derived, not pinned — the
-    notebook computes it from the on-disk ratio (today 213/686) and the
-    split sizes stay the current ones without constants that age.
+    join val and the rest stay train;     val_frac is derived, not pinned — the
+    notebook computes it from the on-disk ratio (today 190/621, re-pinned
+    after the reclassification passes) and the split sizes stay the current
+    ones without constants that age.
     Frame-clipped good participate in the count and the draw exactly as prep
     counted them (split_rows re-excludes them from train at read time, that
     exclusion stays intact downstream). Everything else passes through

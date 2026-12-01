@@ -6,13 +6,41 @@ Black-box through the resplit seams resplit_good_by_tray(manifest, condition,
 seed) and distinct_resplits(manifest, condition, seeds, anchor), verified
 through the split_rows selection the runner consumes. The fixture is a
 spec-shaped replica of the verified in-POC data at the real pinned counts —
-forate 4 good trays 50/187/213/236 = 686, non_forate 9 good trays
-2/3/35/51/70/138/208/217/239 = 963, one frame-clipped good per condition
+forate 4 good trays 48/187/191/193 = 619, non_forate 9 good trays
+2/2/35/51/68/134/185/167/195 = 839 (re-pinned 2026-11-30: the fp/fn pass
+demoted val-good rows only, the image-split twin's FP pass then demoted
+10 drawn-val rows the on-disk split marks train; re-pinned 2026-12-01:
+the second and third §7 FP passes demoted 10 more each, same profile,
+the fourth the same day 10 more still — one of them on-disk-val,
+val 191 -> 190; the §7 FP pass on the non_forate twin the same day 17 more,
+13 on-disk-train and 4 on-disk-val — val 325 -> 321 on disk; a fifth
+§7-series pass the same day 2 more, both on-disk-train in tray
+AR230907153245 — train 434 -> 432 on disk; another §7-series pass on the
+non_forate twin the same day 17 more, 12 on-disk-train and 5 on-disk-val —
+train 588 -> 576, val 321 -> 316 on disk; a sixth §7-series pass the same
+day 1 more, on-disk-train in tray AR230907153245 — train 432 -> 431 on
+disk; a §7 FP pass on the saved non_forate masked_only twin the same
+day 16 more, 12 on-disk-train and 4 on-disk-val — train 576 -> 564,
+val 316 -> 312 on disk; a §7 FP pass on the saved forate masked_only
+twin the same day 2 more, both on-disk-train, trays AR230523154946
+(Pos225) and AR230907153245 (Pos101) — train 431 -> 429 on
+disk; a §7 FP pass on the saved non_forate masked_only twin the same
+day 16 more, 15 on-disk-train and 1 on-disk-val — train 564 -> 549,
+val 312 -> 311 on disk; a second §7 FP pass on the re-executed twin the
+same day 16 more, 13 on-disk-train and 3 on-disk-val — train 549 -> 536,
+val 311 -> 308 on disk; a third §7 FP pass the same day 3 more, all
+on-disk-train — the first (score 25.1) a ring severely out of position,
+now qa_excluded/out_of_position and out of the in-POC pool, the second
+and third demoted to borderline — train 536 -> 533 on disk; a fourth §7
+FP pass (masked_max, soglia 16.22) the same day 2 more, both
+on-disk-train — train 533 -> 531 on
+disk), one frame-clipped good
+per condition
 counted in exactly as prep counted them; scraps forate ammaccatura 59 /
 bave 91 / graffio 27 = 177, non_forate untagged 100 / ammaccatura 18 /
-graffio 6 / bave 1 = 125, all split=test; gray 17 + 24; one qa-excluded row
+graffio 6 / bave 1 = 125, all split=test; gray 39 + 61; one qa-excluded row
 per condition. Initial good split marks mirror today's assignment (the
-historical val trays hold the 213 + 362 good). Expected val-tray sets are
+historical val trays hold the 191 + 316 good). Expected val-tray sets are
 hand-derived from the documented greedy protocol (prepare_dataset.assign_split)
 run on this replica's tray first-appearance order — the frozen write side,
 seed the only difference. No internals inspected."""
@@ -28,11 +56,11 @@ HEADER = ["filename", "rel_path", "orig_rel_path", "condition", "subset", "defec
 
 # The verified good-tray structure per condition (sizes = the pinned counts),
 # in the replica's first-appearance order, plus today's historical val trays.
-FORATE_GOOD = {"F_A": 50, "F_B": 187, "AR230524155335": 213, "F_D": 236}
+FORATE_GOOD = {"F_A": 48, "F_B": 187, "AR230524155335": 191, "F_D": 193}
 FORATE_HIST_VAL = {"AR230524155335"}
-NON_FORATE_GOOD = {"N_A": 2, "N_B": 3, "N_C": 35, "N_D": 51, "N_E": 70,
-                   "N_F": 138, "N_G": 208, "N_H": 217, "N_I": 239}
-NON_FORATE_HIST_VAL = {"N_A", "N_D", "N_E", "N_I"}  # 2+51+70+239 = 362
+NON_FORATE_GOOD = {"N_A": 2, "N_B": 2, "N_C": 35, "N_D": 51, "N_E": 68,
+                   "N_F": 134, "N_G": 185, "N_H": 167, "N_I": 195}
+NON_FORATE_HIST_VAL = {"N_A", "N_D", "N_E", "N_I"}  # 2+51+68+195 = 316
 FORATE_SCRAPS = {"ammaccatura": 59, "bave": 91, "graffio": 27}
 NON_FORATE_SCRAPS = {"untagged": 100, "ammaccatura": 18, "graffio": 6, "bave": 1}
 
@@ -69,7 +97,7 @@ def replica_manifest():
         add("forate", tray, "good", split, k=k, clipped=1 if tray == "F_D" else 0)
     for defect, k in FORATE_SCRAPS.items():
         add("forate", "F_SCRAP", "scrap", "test", defect=defect, k=k)
-    add("forate", "F_GRAY", "dubbio", "gray", k=17)
+    add("forate", "F_GRAY", "dubbio", "gray", k=39)
     rows.append(row("forate/qa/00001.png", "forate", "good", "excluded", "F_QA",
                     in_poc=False))
 
@@ -78,7 +106,7 @@ def replica_manifest():
         add("non_forate", tray, "good", split, k=k, clipped=1 if tray == "N_H" else 0)
     for defect, k in NON_FORATE_SCRAPS.items():
         add("non_forate", "N_SCRAP", "scrap", "test", defect=defect, k=k)
-    add("non_forate", "N_GRAY", "dubbio", "gray", k=24)
+    add("non_forate", "N_GRAY", "dubbio", "gray", k=61)
     rows.append(row("non_forate/qa/00001.png", "non_forate", "good", "excluded",
                     "N_QA", in_poc=False))
     return pd.DataFrame(rows, columns=HEADER)
@@ -119,7 +147,7 @@ def test_seed_drives_the_val_draw_hand_derived():
     man = replica_manifest()
     # Hand-derived from the documented greedy on this replica's tray order
     # (target int(n_good * 0.2); a tray joins val while the accumulation is
-    # below target when the tray is considered): forate target 137 — a 187+
+    # below target when the tray is considered): forate target 123 — a 187+
     # tray alone overshoots, the 50 tray pulls a second one in.
     assert val_tray_set(intake.resplit_good_by_tray(man, "forate", 1), "forate") == {"F_D"}
     assert val_tray_set(intake.resplit_good_by_tray(man, "forate", 2), "forate") == {"F_B"}
@@ -145,7 +173,7 @@ def test_whole_trays_no_tray_straddles_train_or_val():
 
 def test_conservation_rows_counts_and_non_good_rows_untouched():
     man = replica_manifest()
-    for cond, pinned in (("forate", 686), ("non_forate", 963)):
+    for cond, pinned in (("forate", 619), ("non_forate", 839)):
         resplit = intake.resplit_good_by_tray(man, cond, 1)
         assert len(resplit) == len(man)  # nothing created, nothing lost
         assert list(resplit.columns) == HEADER  # column list preserved exactly
@@ -220,7 +248,7 @@ def test_off_spec_good_count_trips_the_pinned_assert():
     except AssertionError as e:  # explicit: mini_pytest.raises can't see a no-raise block
         raised = str(e)
     assert raised is not None, "resplit completed on an off-spec manifest"
-    assert "687" in raised  # the observed count is named, loud
+    assert "620" in raised  # the observed count is named, loud
     intake.resplit_good_by_tray(man, "non_forate", 1)  # the pin is per condition
 
 

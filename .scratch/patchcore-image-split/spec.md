@@ -1,11 +1,19 @@
 # Spec — Gemello masked-fit forate con split random per immagine
 
 Data: 2026-11-30 · Provenienza: grilling 2026-11-30 (tre round di frontiera, tutti i
-rami confermati dall'utente; i fatti citati — 473/213 good forate, greedy-20% per tray
-sforato al 31%, dipendenze di §3 da §9/§10, glob degli assignment CSV — verificati sul
+rami confermati dall'utente; i fatti citati — 473/191 good forate, greedy-20% per tray
+sforato al ~29%, dipendenze di §3 da §9/§10, glob degli assignment CSV — verificati sul
 manifest, su `prepare_dataset.py`, `intake.py` e sul notebook template). I seam
 (`resplit_good_per_image` in intake + assignment CSV) sono stati confermati
 esplicitamente dall'utente durante il grilling.
+
+**Re-pin 2026-11-30 (ticket 04, decisione operatore)**: la pass di riclassifica fp/fn,
+quiesciuta nel pomeriggio, ha demozzo **solo good in val** — forate 686 → 664 good
+(val 213 → 191, train 473 intatto), non_forate 963 → 926 (val 362 → 325, train 601
+intatto); manifest e disco verificati coerenti (ogni rel_path risolve, nessun
+duplicato). I numeri citati qui sotto sono aggiornati allo stato post-pass; gli
+artifact di riferimento della notte restano nello stato pre-pass (686) — i confronti
+attraversano anche questo cambio, oltre agli split.
 
 Status: ready-for-agent
 
@@ -15,9 +23,10 @@ Status: ready-for-agent
 
 Il notebook masked-fit forate (`patchcore_regionale_forate.ipynb`) misura le sue
 metriche su **un unico split**: le good in val sono i tray scelti dal greedy-20% per
-**tray intero** a seed 42 del dataset prep (213 val-good, ~31% delle 686 good — il
-greedy sfora per interezza di vasca), e le 473 train-good che alimentano il bank
-masked condividono la vasca con 213 good di val usate per calibrare la soglia
+**tray intero** a seed 42 del dataset prep (191 val-good, ~29% delle 664 good dopo il
+re-pin post fp/fn pass — il greedy sfora per interezza di vasca), e le 473 train-good
+che alimentano il bank masked condividono la vasca con le 191 good di val usate per
+calibrare la soglia
 operativa. Non sappiamo quanto dell'attuale punto operativo dipenda dal vincolo di
 tray — cioè dalla correlazione fra immagini della stessa vasca — e quanto sia
 rappresentativo di una randomizzazione pura a livello di immagine. Per saperlo serve
@@ -30,7 +39,7 @@ Un secondo notebook, gemello del masked-fit forate, identico in knobs, disegni,
 maschere, fit, rescoring, tabelle e overlay, con **una sola differenza sperimentale**:
 lo split train/val delle good è ritirato a livello di immagine (i.i.d., nessun vincolo
 di tray — immagini della stessa vasca possono finire una in train e una in val),
-mantenendo le **size esatte di oggi** (473 train-good / 213 val-good) così che
+mantenendo le **size esatte di oggi** (473 train-good / 191 val-good) così che
 l'unica variabile fra i due notebook sia il vincolo di tray rimosso. Le scrap restano
 tutte in test come oggi, gray ed escluse passano through intatte. Il draw è seedato
 (knob `SPLIT_SEED = 42`, un solo draw), la sua seam è una funzione pura in
@@ -46,7 +55,7 @@ La lettura resta a occhio, dell'operatore.
    train/val split is drawn per image instead of per tray, so that I can measure how
    much the tray constraint shapes the operating point.
 2. As a POC operator, I want the random draw to keep today's exact sizes (473
-   train-good / 213 val-good), so that any metric difference against the twin comes
+   train-good / 191 val-good), so that any metric difference against the twin comes
    from the assignment, not from pool sizes or quantile granularity.
 3. As a POC operator, I want images of the same tray to be allowed to straddle train
    and val, so that the experiment isolates the tray-correlation effect — the very
@@ -122,8 +131,8 @@ La lettura resta a occhio, dell'operatore.
   ≥ guardia minima (la soglia quantile 5% degenera sotto di essa).
 - **val_frac derivato, non hardcoded**: il notebook calcola
   `val_frac = n_val_good_on_disk / n_good_on_disk` per la condizione dal manifest
-  caricato (oggi 213/686 ≈ 0.3108) e lo passa alla seam — le size restano pinnate a
-  quelle del corrente split su disco senza costanti che invecchiano.
+  caricato (al re-pin 2026-11-30: 191/664 ≈ 0.2877) e lo passa alla seam — le size
+  restano pinnate a quelle del corrente split su disco senza costanti che invecchiano.
 - **Knob**: `SPLIT_SEED = 42` nella cella Knobs del nuovo notebook, distinta da
   `runner.set_seed(42)` (che resta il seed globale di determinismo). Un solo draw.
 - **Audit**: `poc_output/split_assignments_image_seed{SPLIT_SEED}.csv`
@@ -178,7 +187,7 @@ La lettura resta a occhio, dell'operatore.
 - Casi coperti per la nuova funzione: determinismo (stesso seed → stesso split),
   unità per-immagine (righe dello stesso tray possono finire su lati opposti —
   l'invarianza rotta è la feature), conservazione delle size (a val_frac pari al
-  rapporto on-disk: 473/213), nessuna scrap in val, gray ed escluse intatte,
+  rapporto on-disk: 473/191), nessuna scrap in val, gray ed escluse intatte,
   conteggio righe e colonne conservato, solo good della condizione cambiate, guardia
   val-good minima (violazione → errore esplicito), indipendenza dall'ordine delle
   righe del manifest in input.
@@ -206,8 +215,8 @@ La lettura resta a occhio, dell'operatore.
 
 ## Further Notes
 
-- **Perché le size identiche**: il greedy-20% per tray realizza ~31% di val-good
-  (213/686) per lo sforo di interezza vasca. Mantenere le stesse size isola l'unità
+- **Perché le size identiche**: il greedy-20% per tray realizza ~29% di val-good
+  (191/664 al re-pin) per lo sforo di interezza vasca. Mantenere le stesse size isola l'unità
   di randomizzazione: n train-good, n val-good e granularità del quantile p95 restano
   identici fra i gemelli, quindi ogni differenza di metriche è assegnazione, non
   pool.
@@ -224,6 +233,7 @@ La lettura resta a occhio, dell'operatore.
   design"); il draw per-immagine è di proposito un **nuovo disegno di split** — se il
   risultato verrà adottato, merita una voce propria (candidato: "Image draw" /
   per-image resplit) invece di allargare quella esistente.
-- **Sui numeri citati**: 473/213 e le per-famiglia (bave 91, ammaccatura 59, graffio
-  27) sono i conteggi forate on-disk odierni, verificati sul manifest; l'audit CSV e
+- **Sui numeri citati**: 473/191 (re-pin post fp/fn pass 2026-11-30; era 473/213) e
+  le per-famiglia (bave 91, ammaccatura 59, graffio 27 — invariate dalla pass) sono i
+  conteggi forate on-disk, verificati sul manifest; l'audit CSV e
   i loud assert della seam li re-verificano a ogni esecuzione.
