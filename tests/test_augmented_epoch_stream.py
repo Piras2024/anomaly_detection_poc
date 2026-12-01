@@ -105,6 +105,54 @@ def view_tensor(df, root, i, policy, aug_seed, epoch, size=8):
     return normalized(augment_view(prepared, policy, view_seed(aug_seed, i, epoch)))
 
 
+def test_loader_workers_preserve_order_clean_and_viewed():
+    # the multi-worker loader is a drop-in for the single-process one: same
+    # batches in the same order, clean and under a view policy — the view
+    # seed is per (image, epoch), not per worker draw, and the epoch
+    # announced before each loader iteration reaches the freshly forked
+    # workers
+    with tempfile.TemporaryDirectory() as d:
+        root, df = fit_world(d)
+        single = list(poc_image_loader(df, 8, root, workers=0))
+        multi = list(poc_image_loader(df, 8, root, workers=4))
+        assert len(single) == len(multi)
+        for (x0, i0), (xw, iw) in zip(single, multi):
+            assert list(iw) == list(i0)
+            assert torch.equal(xw, x0)
+
+        ds = PocImageDataset(df, 8, root)
+        ds.set_view("geo", 42)
+        for epoch in (1, 2):
+            ds.set_epoch(epoch)
+            viewed_single = list(DataLoader(ds, batch_size=2, num_workers=0, shuffle=False))
+            ds.set_epoch(epoch)
+            viewed_multi = list(DataLoader(ds, batch_size=2, num_workers=4, shuffle=False))
+            assert len(viewed_single) == len(viewed_multi)
+            for (x0, i0), (xw, iw) in zip(viewed_single, viewed_multi):
+                assert list(iw) == list(i0)
+                assert torch.equal(xw, x0)
+        # and the epoch 2 batches are the per-(image, epoch) views, not epoch 1
+        ds.set_epoch(2)
+        for x, i in DataLoader(ds, batch_size=2, num_workers=4, shuffle=False):
+            for j, idx in enumerate(i.tolist()):
+                assert torch.equal(x[j], view_tensor(df, root, int(idx), "geo", 42, 2))
+                assert not torch.equal(x[j], clean_tensor(df, root, int(idx)))
+
+
+def test_multiworker_fit_is_bit_identical_to_the_single_process_fit():
+    # bank content is a pure function of data + recipe — worker processes in
+    # the prep pipeline change nothing observable: same stream, same bank
+    with tempfile.TemporaryDirectory() as d:
+        root, df = fit_world(d)
+        r = e2e_recipe(coreset_epochs=2)
+        single = fit_bank(root, df, r,
+                          loader=poc_image_loader(df, 8, root, workers=0))
+        multi = fit_bank(root, df, r,
+                         loader=poc_image_loader(df, 8, root, workers=4))
+        assert torch.equal(single.bank, multi.bank)
+        assert single.meta == multi.meta
+
+
 def test_view_dataset_streams_epoch_one_clean_then_fresh_views_per_image_and_epoch():
     with tempfile.TemporaryDirectory() as d:
         root, df = fit_world(d)

@@ -26,6 +26,7 @@ CHANGED = {
     "pipeline_version": {"pipeline_version": 99},
     "coreset_size": {"coreset_size": 2048},
     "coreset_epochs": {"coreset_epochs": 3},
+    "stream_cache": {"stream_cache": "fp16"},
     # aug_seed is stored as null while augmentation is "none", so its override
     # must flip the policy for the stored field to change
     "augmentation": {"augmentation": "geo"},

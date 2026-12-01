@@ -204,7 +204,9 @@ def test_none_variant_fit_is_bit_identical_to_the_historical_call_shape():
     # The identity invariant, end to end: the runner's fit under the default
     # poc (prep_variant "none") is bit-identical to the pre-variant fit call
     # shape — poc_image_loader with no prep_variant kwarg at all — on the
-    # same rows and the run's own persisted recipe.
+    # same rows and the run's own persisted recipe. The persisted recipe
+    # carries the fp16 replay cache, so the historical call routes through
+    # the same cache dir: both fits consume the same quantized stream.
     with tempfile.TemporaryDirectory() as d:
         manifest = runner_world(d)
         run_variant(d, manifest, "none", "run_none")
@@ -216,7 +218,7 @@ def test_none_variant_fit_is_bit_identical_to_the_historical_call_shape():
         historical = MemoryBank(device=CPU).fit(
             BlockMeanExtractor(),
             poc_image_loader(train_rows, 8, Path(d)),  # the historical call: no kwarg
-            recipe=cfg_json["recipe"])
+            recipe=cfg_json["recipe"], stream_cache_dir=Path(d) / "banks")
         saved = load_bank(Path(d) / "banks" / cfg_json["bank"], device=CPU)
     assert torch.equal(saved.bank, historical.bank)
     assert saved.meta == historical.meta

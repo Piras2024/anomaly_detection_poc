@@ -55,21 +55,38 @@ def test_recipe_builder_explicit_values_round_trip():
     r = bank_recipe(backbone="resnet50", layers=("layer2",), tiling=True, rotation=False,
                     tile_size=256, tile_stride=128, tile_pad_px=100, crop_mode="fixed",
                     crop_margin_px=220, crop_side=900, pipeline_version=7, coreset_size=8192,
-                    coreset_epochs=2, augmentation="geo", aug_seed=7, gray_split="tag",
-                    prep_variant="clahe")
+                    coreset_epochs=2, stream_cache="fp16", augmentation="geo", aug_seed=7,
+                    gray_split="tag", prep_variant="clahe")
     assert r == {"backbone": "resnet50", "layers": ["layer2"], "tiling": True,
                  "rotation": False, "input_size": None, "tile_size": 256, "tile_stride": 128,
                  "crop_mode": "fixed", "crop_margin_px": 220, "crop_side": 900,
                  "tile_pad_px": 100, "pipeline_version": 7, "coreset_size": 8192,
-                 "coreset_epochs": 2, "augmentation": "geo", "aug_seed": 7,
-                 "gray_split": "tag", "prep_variant": "clahe"}
+                 "coreset_epochs": 2, "stream_cache": "fp16", "augmentation": "geo",
+                 "aug_seed": 7, "gray_split": "tag", "prep_variant": "clahe"}
 
 
 def test_recipe_builder_exports_key_set():
     assert isinstance(RECIPE_KEYS, frozenset)
-    assert len(RECIPE_KEYS) == 18
+    assert len(RECIPE_KEYS) == 19
     r = bank_recipe(backbone="b", layers=[], tiling=False, rotation=False)
     assert set(r) == RECIPE_KEYS
+
+
+def test_recipe_builder_defaults_stream_cache_to_explicit_null():
+    # the replay-cache policy joins the recipe next to the fit knobs: None
+    # (uncached fp32 stream) or "fp16" (StreamCache), never an implicit value
+    r = bank_recipe(backbone="b", layers=[], tiling=False, rotation=False)
+    assert r["stream_cache"] is None
+
+
+def test_recipe_builder_rejects_unknown_stream_cache():
+    try:
+        bank_recipe(backbone="b", layers=[], tiling=False, rotation=False,
+                    stream_cache="fp8")
+    except ValueError as err:
+        assert "stream_cache" in str(err) and "fp8" in str(err)
+    else:
+        raise AssertionError("unknown stream_cache policies must be rejected by name")
 
 
 def test_recipe_builder_rejects_retired_fps_keys_by_name():

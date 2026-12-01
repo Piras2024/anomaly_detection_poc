@@ -85,6 +85,7 @@ class PocConfig:
     fpr_target: float = 0.02       # go/no-go: FPR <= 2% on validation-good
     coreset_size: int = 4096       # absolute bank size (dense |M|^2 fp32 distance matrix)
     coreset_epochs: int = 5        # epoch cap (early stop on a zero-replacement epoch)
+    stream_cache: bool = True      # fit-time fp16 replay cache (StreamCache): backbone extracts once, builder passes replay; recipe key stream_cache="fp16"
     augmentation: str = "none"     # fit-time view policy: none | geo | geo_photo
     aug_seed: int = 0              # seed the fit-time views derive from (unused when none)
     gray_split: str = "none"       # gray-zone split feeding training: none | tag
@@ -147,6 +148,9 @@ def check_study_values(poc):
                                        or isinstance(poc.aug_seed, bool)):
         raise ValueError(f"augmentation {poc.augmentation!r} draws its fit-time views "
                          f"from aug_seed: set an integer aug_seed, got {poc.aug_seed!r}")
+    if not isinstance(poc.stream_cache, bool):
+        raise ValueError(f"stream_cache must be a bool study constant, "
+                         f"got {poc.stream_cache!r}")
 
 
 def check_study_keys(study):
@@ -281,7 +285,10 @@ def bank_recipe_for(condition, cfg, crop_rects, poc):
     crop side (the fixed-mode crop rect's width, None otherwise) folded into
     bank_recipe with the study constants. The one derivation runner.run and
     prep_grid.bank_precheck both call, so a pre-check can never disagree with
-    the run about the cache key."""
+    the run about the cache key. stream_cache maps the study bool onto the
+    recipe's fp16 replay-cache policy — only for the deterministic clean
+    stream (augmentation "none"): a view-policy stream changes every pass
+    and is never cached."""
     rect = crop_rects.get(condition)
     crop_side = int(rect["w"]) if cfg["crop"] and rect is not None and rect["mode"] == "fixed" else None
     return bank_recipe(
@@ -289,6 +296,7 @@ def bank_recipe_for(condition, cfg, crop_rects, poc):
         input_size=cfg["input_size"], crop_mode=poc.crop_mode,
         crop_margin_px=poc.crop_margin_px, crop_side=crop_side,
         coreset_size=poc.coreset_size, coreset_epochs=poc.coreset_epochs,
+        stream_cache="fp16" if poc.stream_cache and poc.augmentation == "none" else None,
         augmentation=poc.augmentation, aug_seed=poc.aug_seed, gray_split=poc.gray_split,
         prep_variant=poc.prep_variant)
 
@@ -365,8 +373,10 @@ def run(condition, name, cfg, manifest, crop_rects, root, run_dir, banks_dir,
     else:
         fit_loader = poc_image_loader(train_rows, S, root,
                                       rotation=bool(cfg["rotation"]),
-                                      prep_variant=poc.prep_variant)
-        bank = MemoryBank().fit(extractor, fit_loader, recipe=recipe)
+                                      prep_variant=poc.prep_variant,
+                                      layers=tuple(cfg["layers"]))
+        bank = MemoryBank().fit(extractor, fit_loader, recipe=recipe,
+                                stream_cache_dir=banks_dir)
         save_bank(bank, bp)
 
     for bucket in ("val", "test", "gray"):

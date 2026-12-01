@@ -6,6 +6,11 @@ frozen ImageNet backbone -> concat patch embeddings from the configured layers
 (upsampled to a common grid) + 3x3 avg-pool neighborhood aggregation ->
 sequential coreset subsampling to the configured size -> memory bank.
 Test patches are scored by chunked exact k-NN distance to the bank.
+With the recipe's stream_cache key the fit streams through an fp16 replay
+cache (StreamCache): the backbone extracts once, the later builder epochs
+replay the cached batches bit for bit, and the fp16 quantization is part of
+the bank recipe (a cached and an uncached fit are different banks by
+construction).
 An augmented recipe streams the fit-time views through the same path: epoch 1
 the clean prepared originals, epochs 2+ one fresh view per image per epoch
 (preprocessing.augment_view, drawn from the recipe's aug_seed).
@@ -30,7 +35,10 @@ Import-safe: no module-level side effects (device query only). Call `set_seed`
 once from the entry point.
 """
 import os
+import queue
 import random
+import shutil
+import threading
 from pathlib import Path
 
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
@@ -127,24 +135,97 @@ class PocImageDataset(Dataset):
         return (t - self.mean) / self.std, i
 
 
-FORWARD_BATCH = 8
-FORWARD_REF_SIZE = 1024  # FORWARD_BATCH is calibrated at this input size
+# Forward-batch VRAM caps, calibrated on the study GPU (RTX 3080 Ti, 11.6 GiB)
+# against the historical 8 @ 1024 envelope (probe peaks: backbone activations
+# scale ~2.0e-8 batch*size^2 bytes for layer2-first designs, ~3.7e-8 when
+# layer1 feeds the concat; the patch-feature tensor and its permute-rows copy
+# coexist transiently at 2x its bytes; a cdist fp32 block costs ~1.06x its
+# output; pass 1 of the fp16 stream cache holds the fp32 batch plus up to
+# QUEUE_DEPTH+1 fp16 copies = 2.5x its bytes). Both caps are pure functions of
+# the design, so the batch stays a pure function of the design and the bank
+# never depends on machine state.
+FORWARD_ACT_UNITS = 24 * 1024 * 1024  # activations: batch x size^2 px-units
+FORWARD_FEATURE_BYTES = int(3.9 * 1024**3)  # patch-feature tensor per forward
+_LAYER_STRIDE = {"layer1": 4, "layer2": 8, "layer3": 16, "layer4": 32}
+_LAYER_WIDTHS = {"layer1": 256, "layer2": 512, "layer3": 1024, "layer4": 2048}
+
+
+def forward_batch_size(input_size, layers=None):
+    """Loader batch per forward: a pure function of the design entry (input
+    size + layer tuple, no state), shared by the bank fit and the scoring seam
+    because latency attribution divides the forward time by it.
+
+    Two VRAM caps bound it (the knobs behind "use more VRAM to go faster"):
+    FORWARD_ACT_UNITS bounds backbone activations (batch x size^2 — the
+    historical 8 @ 1024 envelope raised to 24 @ 1024), and
+    FORWARD_FEATURE_BYTES bounds the patch-feature tensor: batch x
+    (size / stride)^2 x D x 4 bytes, where stride is the first concat layer's
+    (features are upsampled to its grid) and D the concat width. The feature
+    cap is what holds the stride-4 L123 designs (D=1792) at their known-good
+    batch — 8 @ 1024 and 3 @ 1696, the 1696 corner already peaked ~7.7 GiB —
+    while the layer2-first designs scale to whichever cap binds first: 24 and
+    20 @ 1024 (L23 / L12), 36 @ 768, 9 @ 1696, 125 @ 448. With `layers`
+    unknown, the worst study shape (stride 4, D 1792) is assumed.
+    Widths/strides are the ResNet-50-family geometry every POC backbone
+    shares."""
+    size = int(input_size)
+    act_cap = max(1, round(FORWARD_ACT_UNITS / size**2))
+    stride, width = 4, 1792
+    if layers:
+        names = [str(l) for l in layers]
+        stride = min(_LAYER_STRIDE.get(n, 4) for n in names)
+        width = sum(_LAYER_WIDTHS.get(n, 2048) for n in names)
+    grid = -(-size // stride)  # ceil: never underestimate the feature tensor
+    feat_cap = max(1, int(FORWARD_FEATURE_BYTES // (grid * grid * width * 4)))
+    return max(1, min(act_cap, feat_cap))
+
+
+# prep worker processes (PNG decode, rotation warp, resize, normalization):
+# the prep pipeline runs parallel to the GPU forward instead of serializing
+# with it; POC_LOADER_WORKERS=0 restores the historical single-process loader
+LOADER_WORKERS = max(0, int(os.environ.get("POC_LOADER_WORKERS", "8")))
+
+
+def _worker_init(worker_id):
+    # forked workers inherit the main process's full torch thread pool: one
+    # thread each keeps the prep workers from thrashing the cores (the heavy
+    # prep work is PIL/numpy, outside torch's pool anyway)
+    torch.set_num_threads(1)
 
 
 def poc_image_loader(rows, input_size, root, rotation=False, batch_size=None,
-                     prep_variant="none"):
+                     prep_variant="none", workers=None, layers=None):
     """DataLoader over PocImageDataset with the study's canonical batching:
-    FORWARD_BATCH images per forward at FORWARD_REF_SIZE, scaled ~quadratically
-    for other input sizes so activation memory stays bounded (8 @ 1024,
-    3 @ 1696), in manifest order, no workers. The batch size is shared by the
-    bank fit and the scoring seam because latency attribution divides the
-    forward time by it; the prep variant names the registered
-    preprocessing.PREP_VARIANTS rule the frames are prepared under."""
+    forward_batch_size(input_size, layers) images per forward — the design's
+    VRAM caps (activations, patch-feature tensor), raised from the historical
+    8 @ 1024 to up to 24 @ 1024 for the layer2-first designs while the
+    stride-4 L123 designs keep their known-good batch — in manifest order, no
+    shuffle. The
+    batch size is shared by the bank fit and the scoring seam because latency
+    attribution divides the forward time by it; the prep variant names the
+    registered preprocessing.PREP_VARIANTS rule the frames are prepared under.
+
+    `workers` prep worker processes run the prep pipeline parallel to the GPU
+    forward (default LOADER_WORKERS, overridable via POC_LOADER_WORKERS;
+    workers=0 is the historical single-process loader). Manifest order is
+    preserved (shuffle=False, positional indices returned with each batch) and
+    the fit-time views are worker-agnostic — seeded per (image, epoch), not
+    per worker draw, and the builder announces the epoch before each loader
+    iteration forks its workers. pin_memory is on when CUDA is, staging the
+    batches through page-locked host memory for the copy to the GPU; each
+    worker gets one torch thread (it otherwise inherits the main process's
+    full pool)."""
     if batch_size is None:
-        batch_size = max(1, round(FORWARD_BATCH * (FORWARD_REF_SIZE / input_size) ** 2))
-    return DataLoader(PocImageDataset(rows, input_size, root, rotation=rotation,
-                                      prep_variant=prep_variant),
-                      batch_size=batch_size, num_workers=0, shuffle=False)
+        batch_size = forward_batch_size(input_size, layers)
+    if workers is None:
+        workers = LOADER_WORKERS
+    workers = int(workers)
+    return DataLoader(
+        PocImageDataset(rows, input_size, root, rotation=rotation,
+                        prep_variant=prep_variant),
+        batch_size=batch_size, num_workers=workers, shuffle=False,
+        pin_memory=torch.cuda.is_available(),
+        worker_init_fn=_worker_init if workers > 0 else None)
 
 
 class PatchFeatureExtractor(nn.Module):
@@ -228,7 +309,7 @@ def _row_sq_norms(pool, chunk=16384):
     return a2
 
 
-SEQ_CHUNK = 4096  # replace phase: patches per NN GEMM (chunk x coreset_size fp32 block)
+SEQ_CHUNK = 16384  # replace phase: patches per NN GEMM (chunk x coreset_size fp32 block)
 
 
 class _SeqState:
@@ -293,7 +374,7 @@ class _SeqState:
         return replaced
 
 
-def sequential_coreset(batches, recipe, device=None, chunk=SEQ_CHUNK):
+def sequential_coreset(batches, recipe, device=None, chunk=SEQ_CHUNK, stream_cache_dir=None):
     """Sequential coreset building (arXiv 2501.09579 §IV), the fit path's
     builder seam: per-batch patch-feature tensors in, bank + finalized meta
     out — no loader, extractor, tile or dataset awareness. Fill phase appends
@@ -307,51 +388,72 @@ def sequential_coreset(batches, recipe, device=None, chunk=SEQ_CHUNK):
     zero-replacement epoch, capped at recipe["coreset_epochs"]. The replace
     phase evaluates `chunk` patches per GEMM (ticket 06): same decisions in
     the same order as one patch at a time, a host sync only per replacement;
-    `chunk` is a speed/memory knob, not part of the recipe. Returns the
+    `chunk` is a speed/memory knob, not part of the recipe. With the recipe's
+    stream_cache key the lazy stream wraps in an fp16 replay cache
+    (StreamCache) so the source extracts once for all passes —
+    `stream_cache_dir` is the data-disk directory the ephemeral cache file
+    lives in, required when the cache is on. Returns the
     recipe as given plus the post-fit counters (bank_patches, patches_seen,
     replacements, epochs_run)."""
     device = device or DEVICE
     size = max(1, int(recipe["coreset_size"]))
     chunk = max(1, int(chunk))
+    cache = None
+    if recipe.get("stream_cache") == "fp16":
+        if isinstance(batches, (list, tuple)):
+            raise ValueError(
+                "stream_cache 'fp16' over a materialized list stream cannot honor the "
+                "fp16 recipe (a list is already in memory and carries no "
+                "patches_per_epoch) — pass a lazy re-iterable stream or drop stream_cache")
+        if stream_cache_dir is None:
+            raise ValueError(
+                "stream_cache 'fp16' needs stream_cache_dir (a data-disk directory for "
+                "the ephemeral replay cache), got None")
+        cache = StreamCache(batches, stream_cache_dir)
+        batches = cache
     bank, state, filled, seen, replacements, epochs = None, None, 0, 0, 0, 0
     n_epochs = max(1, int(recipe["coreset_epochs"]))
     # progress-bar total only: a list is summed up front; a lazy stream may
     # publish patches_per_epoch after its first batch; from epoch 2 on, the
     # first epoch's count is known either way
     total = sum(len(b) for b in batches) if isinstance(batches, (list, tuple)) else None
-    for _ in range(n_epochs):
-        epochs += 1
-        replaced = 0
-        bar = tqdm(total=total, desc=f"seq coreset {epochs}/{n_epochs}", unit="patch",
-                   unit_scale=True, leave=False)
-        for batch in batches:
-            if bar.total is None and getattr(batches, "patches_per_epoch", None):
-                bar.total = batches.patches_per_epoch
-                bar.refresh()
-            batch = batch.to(device=device, dtype=torch.float32)
-            start = 0
-            if filled < size:
-                if bank is None:
-                    bank = torch.empty(size, batch.shape[1], device=device)
-                start = min(size - filled, batch.shape[0])
-                bank[filled:filled + start] = batch[:start]
-                filled += start
-                seen += start
-                bar.update(start)
-                if filled == size:
-                    state = _SeqState(bank)
-            for s in range(start, batch.shape[0], chunk):
-                c = batch[s:s + chunk]
-                replaced += state.replace_chunk(c)
-                seen += c.shape[0]
-                bar.update(c.shape[0])
-                bar.set_postfix(filled=min(filled, size), replaced=replaced, refresh=False)
-            batch = c = None  # release before the stream produces the next batch
-        bar.close()
-        total = total or bar.n
-        replacements += replaced
-        if filled < size or replaced == 0:
-            break
+    try:
+        for _ in range(n_epochs):
+            epochs += 1
+            replaced = 0
+            bar = tqdm(total=total, desc=f"seq coreset {epochs}/{n_epochs}", unit="patch",
+                       unit_scale=True, leave=False)
+            for batch in batches:
+                if bar.total is None and getattr(batches, "patches_per_epoch", None):
+                    bar.total = batches.patches_per_epoch
+                    bar.refresh()
+                batch = batch.to(device=device, dtype=torch.float32)
+                start = 0
+                if filled < size:
+                    if bank is None:
+                        bank = torch.empty(size, batch.shape[1], device=device)
+                    start = min(size - filled, batch.shape[0])
+                    bank[filled:filled + start] = batch[:start]
+                    filled += start
+                    seen += start
+                    bar.update(start)
+                    if filled == size:
+                        state = _SeqState(bank)
+                for s in range(start, batch.shape[0], chunk):
+                    c = batch[s:s + chunk]
+                    replaced += state.replace_chunk(c)
+                    seen += c.shape[0]
+                    bar.update(c.shape[0])
+                    bar.set_postfix(filled=min(filled, size), replaced=replaced, refresh=False)
+                batch = c = None  # release before the stream produces the next batch
+            bar.close()
+            total = total or bar.n
+            replacements += replaced
+            if filled < size or replaced == 0:
+                break
+    finally:
+        if cache is not None:
+            cache.close()
     if bank is None:
         bank = torch.empty(0, 0, device=device)
     meta = {**recipe, "bank_patches": int(min(filled, size)), "patches_seen": int(seen),
@@ -363,7 +465,7 @@ def sequential_coreset(batches, recipe, device=None, chunk=SEQ_CHUNK):
 RECIPE_KEYS = frozenset({
     "backbone", "layers", "tiling", "rotation", "input_size", "tile_size", "tile_stride",
     "crop_mode", "crop_margin_px", "crop_side", "tile_pad_px", "pipeline_version",
-    "coreset_size", "coreset_epochs",
+    "coreset_size", "coreset_epochs", "stream_cache",
     "augmentation", "aug_seed", "gray_split", "prep_variant",
 })
 
@@ -380,8 +482,8 @@ RETIRED_FPS_KEYS = frozenset({
 def bank_recipe(backbone, layers, tiling, rotation, input_size=None, tile_size=None,
                 tile_stride=None, crop_mode=None, crop_margin_px=None, crop_side=None,
                 tile_pad_px=None, pipeline_version=None, coreset_size=CORESET_SIZE,
-                coreset_epochs=CORESET_EPOCHS, augmentation="none", aug_seed=0,
-                gray_split="none", prep_variant="none", **extra):
+                coreset_epochs=CORESET_EPOCHS, stream_cache=None, augmentation="none",
+                aug_seed=0, gray_split="none", prep_variant="none", **extra):
     """Build the bank recipe: the complete identity of a memory bank.
 
     One flat dict holding the prep-time rule the training data was prepared
@@ -389,7 +491,8 @@ def bank_recipe(backbone, layers, tiling, rotation, input_size=None, tile_size=N
     global entries, tile size + stride for tiled ones — crop mode + crop
     margin + resolved crop side at fit time, tile pad for tiled entries,
     framing pipeline version) plus the fit parameters (absolute coreset size
-    + epoch cap of the sequential builder; the fit-time view policy and the
+    + epoch cap of the sequential builder; the fp16 replay-cache policy
+    (StreamCache) — None or "fp16"; the fit-time view policy and the
     seed its draws derive from — augmentation "none" | "geo" | "geo_photo";
     the gray-zone split that shaped the training set — "none" | "tag"; the
     prep-time image variant the crops were prepared under — a registered
@@ -408,6 +511,8 @@ def bank_recipe(backbone, layers, tiling, rotation, input_size=None, tile_size=N
     if retired:
         raise ValueError(f"retired FPS recipe key(s) {', '.join(retired)}: FPS mode "
                          "was removed (use sequential)")
+    if stream_cache not in (None, "fp16"):
+        raise ValueError(f"unknown stream_cache {stream_cache!r} (allowed: None, 'fp16')")
     if extra:
         raise TypeError(f"unexpected recipe key(s) {', '.join(sorted(extra))}")
     return {
@@ -425,6 +530,7 @@ def bank_recipe(backbone, layers, tiling, rotation, input_size=None, tile_size=N
         "pipeline_version": PIPELINE_VERSION if pipeline_version is None else pipeline_version,
         "coreset_size": coreset_size,
         "coreset_epochs": coreset_epochs,
+        "stream_cache": stream_cache,
         "augmentation": augmentation,
         "aug_seed": aug_seed if augmentation != "none" else None,
         "gray_split": gray_split,
@@ -468,6 +574,201 @@ class _FeatureStream:
             del out
 
 
+class StreamCache:
+    """Disk-backed fp16 replay cache for a deterministic patch-feature stream
+    (the builder seam's passes under the recipe's stream_cache key).
+
+    Pass 1 pulls the source once, quantizes every batch to fp16 and hands it
+    to a writer thread (bounded queue): the writer does the device-to-host
+    copy, the buffered write, the fdatasync and the fadvise-DONTNEED — the
+    cache's I/O never runs on the builder's thread, so the GPU pipeline
+    (forward of batch k+1 overlapping batch k's coreset GEMMs) never drains
+    for it. The queue bounds what is in flight (QUEUE_DEPTH fp16 batches on
+    the GPU, one host batch being written): when the disk is slower than the
+    extraction, put() blocks — backpressure, never unbounded memory. Every
+    pass, including the first, consumes the same fp16-quantized values (pass
+    1 yields the fp16 batch on the source device, later passes the fp16 host
+    batches read back — fp16->fp32 is exact, so the builder upcasts
+    identical bits), the passes agree bit for bit by construction and the
+    bank stays a pure function of the data and the recipe. Later passes
+    never touch the source again: the extractor runs once for the whole fit.
+
+    Only sound for streams whose passes are identical (the fit path's
+    augmentation "none"); a view-policy stream changes every pass and is
+    refused one level up (MemoryBank.fit). The source must publish
+    `patches_per_epoch` after its first batch (the _FeatureStream contract):
+    the cache sizes the file from it, checks the free space with slack and
+    allocates the blocks up front (os.posix_fallocate), so a mid-fit ENOSPC
+    cannot split a fit across numeric policies — anything that cannot be
+    honored fails loudly before the first batch is consumed, never a silent
+    fp32 pass under an fp16 recipe. Batch boundaries are recorded as they
+    stream and the replay reads them back, so the replay hands over exactly
+    what pass 1 consumed; a writer failure surfaces on the producer's next
+    enqueue and the fit aborts loudly. The replay reuses its pinned host
+    buffers, so a consumer must convert each batch before pulling the next
+    (the builder's blocking .to does exactly that). The cache is ephemeral:
+    one file per fit, deleted on close."""
+
+    SLACK = 1.25       # free-space headroom over the exact cache size
+    QUEUE_DEPTH = 3    # fp16 batches in flight to the writer thread
+
+    def __init__(self, source, cache_dir):
+        self.source = source
+        self.cache_dir = Path(cache_dir)
+        self.path = self.cache_dir / f"stream-cache-{os.getpid()}-{id(self):x}.f16"
+        self.file = None
+        self.width = None
+        self.counts = []
+        self.rows_cached = 0
+        self.bytes_written = 0
+        self.passes = 0
+        self.patches_per_epoch = None
+        self.queue = None
+        self.writer = None
+        self.error = None
+
+    def __iter__(self):
+        self.passes += 1
+        if self.passes == 1:
+            return self._cache_pass()
+        return self._replay_pass()
+
+    def _open(self, batch):
+        self.width = int(batch.shape[1])
+        self.patches_per_epoch = getattr(self.source, "patches_per_epoch", None)
+        if not self.patches_per_epoch:
+            raise ValueError(
+                "stream_cache 'fp16' needs the stream to publish patches_per_epoch "
+                "after its first batch (the _FeatureStream contract): the cache "
+                "sizes and preallocates the replay file from it, got "
+                f"{self.patches_per_epoch!r}")
+        needed = int(self.patches_per_epoch) * self.width * 2  # fp16: 2 bytes/element
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        free = shutil.disk_usage(self.cache_dir).free
+        if free < needed * self.SLACK:
+            raise ValueError(
+                f"stream cache: {needed / 2**30:.1f} GiB needed for the fp16 replay "
+                f"cache, {free / 2**30:.1f} GiB free in {self.cache_dir} — free space "
+                "or fit with stream_cache=False")
+        self.file = open(self.path, "wb")
+        try:
+            if hasattr(os, "posix_fallocate"):
+                os.posix_fallocate(self.file.fileno(), 0, needed)
+        except OSError as err:
+            self._close_file()
+            raise ValueError(
+                f"stream cache: cannot preallocate {needed} bytes in {self.path} "
+                f"({err}) — free space or fit with stream_cache=False") from err
+
+    def _cache_pass(self):
+        for batch in self.source:
+            if self.file is None:
+                self._open(batch)
+            q = batch.to(dtype=torch.float16)
+            batch = None  # release the fp32 batch before the next forward
+            self._enqueue(q)
+            self.counts.append(int(q.shape[0]))
+            self.rows_cached += int(q.shape[0])
+            yield q
+            q = None  # release the fp16 batch before the next forward
+        self._finish_pass()
+
+    def _enqueue(self, q):
+        if self.writer is None:
+            self.queue = queue.Queue(maxsize=self.QUEUE_DEPTH)
+            self.writer = threading.Thread(target=self._writer_loop,
+                                           name="stream-cache-writer", daemon=True)
+            self.writer.start()
+        while True:  # bounded queue: block when the disk is the bottleneck,
+            try:     # but never deadlock on a dead writer
+                self.queue.put((q, int(q.shape[0])), timeout=5)
+                return
+            except queue.Full:
+                self._check_writer()
+
+    def _writer_loop(self):
+        pinned = None
+        try:
+            while True:
+                item = self.queue.get()
+                if item is None:
+                    return
+                q, rows = item
+                if q.is_cuda:  # D2H off the builder: pinned staging, DMA copy
+                    if pinned is None or pinned.shape != q.shape:
+                        pinned = torch.empty(q.shape, dtype=torch.float16, pin_memory=True)
+                    pinned.copy_(q, non_blocking=True)
+                    torch.cuda.synchronize()
+                    arr = pinned.numpy()
+                else:
+                    arr = q.numpy()
+                self.file.write(memoryview(arr.reshape(-1)))  # no tobytes copy
+                self.bytes_written += rows * self.width * 2
+                q = item = arr = None  # release the batch: the queue depth is
+                                       # the only intended in-flight bound, not
+                                       # the writer's frame across its next get()
+        except BaseException as err:
+            self.error = err
+
+    def _put_sentinel(self):
+        # the sentinel must never deadlock on a dead writer: a full queue
+        # with no live consumer drains nothing, so bail out on the error
+        # flag instead of blocking forever
+        while True:
+            try:
+                self.queue.put(None, timeout=5)
+                return
+            except queue.Full:
+                if self.error is not None:
+                    return
+
+    def _finish_pass(self):
+        if self.writer is not None:
+            self._put_sentinel()
+            self.writer.join()
+            self.writer = None
+            self.queue = None
+            self._check_writer()
+            self._close_file()
+
+    def _check_writer(self):
+        if self.error is not None:
+            raise RuntimeError(f"stream cache writer failed: {self.error}") from self.error
+
+    def _replay_pass(self):
+        with open(self.path, "rb") as f:
+            bufs = {}  # rows -> reusable host buffer (pinned where CUDA is)
+            pin = torch.cuda.is_available()
+            for rows in self.counts:
+                if rows not in bufs:
+                    bufs[rows] = torch.empty(rows * self.width,
+                                             dtype=torch.float16, pin_memory=pin).numpy()
+                buf = bufs[rows]
+                got = f.readinto(memoryview(buf))
+                if got != rows * self.width * 2:
+                    raise RuntimeError(
+                        f"stream cache: {self.path} is truncated "
+                        f"({got} of {rows * self.width * 2} bytes) — delete it and refit")
+                # the builder's .to(device, dtype) is a blocking copy, so the
+                # buffer is free for reuse by the time consume returns
+                yield torch.from_numpy(buf.reshape(rows, self.width))
+
+    def _close_file(self):
+        if self.file is not None:
+            self.file.close()
+            self.file = None
+
+    def close(self):
+        """Delete the cache file — the replay cache is ephemeral fit state."""
+        if self.writer is not None:  # abandoned mid-pass: stop the writer
+            self._put_sentinel()
+            self.writer.join()
+            self.writer = None
+            self.queue = None
+        self._close_file()
+        self.path.unlink(missing_ok=True)
+
+
 class MemoryBank:
     """Coreset-subsampled patch memory bank with k-NN image scoring and the
     two-step support search behind the reweighting pool."""
@@ -478,7 +779,7 @@ class MemoryBank:
         self.meta = {}
 
     @torch.no_grad()
-    def fit(self, extractor, loader, *, recipe):
+    def fit(self, extractor, loader, *, recipe, stream_cache_dir=None):
         """Fit the memory bank from `loader` with the sequential builder.
 
         The bank recipe (bank_recipe output) is required and becomes the bank
@@ -490,10 +791,22 @@ class MemoryBank:
         views: epoch 1 the clean prepared originals, epochs 2+ one fresh view
         per image per epoch, in manifest order, drawn from the recipe's
         aug_seed — the scoring path's loaders are never configured, so it
-        never sees a view. The builder replays the stream once per epoch, so
-        each epoch re-runs loader -> extractor (_FeatureStream) instead of
+        never sees a view. With `stream_cache_dir` set and the recipe's
+        stream_cache key, the builder streams through an fp16 replay cache
+        (StreamCache): the backbone extracts once and the passes replay the
+        cached batches, so the pass-to-pass bit agreement holds by
+        construction; the cache file is ephemeral and deleted when the fit
+        returns. The builder replays the stream once per epoch, so an
+        uncached pass re-runs loader -> extractor (_FeatureStream) instead of
         holding every patch in host memory; cuDNN is pinned deterministic for
-        the fit so the passes agree bit for bit."""
+        the fit so the passes agree bit for bit.
+        `stream_cache_dir` names the directory for the ephemeral cache file
+        (the banks dir: a data disk with the space the fit needs)."""
+        if recipe["stream_cache"] is not None and recipe["augmentation"] != "none":
+            raise ValueError(
+                f"stream_cache {recipe['stream_cache']!r} replays one identical stream "
+                f"every builder pass: it cannot serve the augmentation policy "
+                f"{recipe['augmentation']!r}, whose views change per pass")
         ds = getattr(loader, "dataset", None)
         if hasattr(ds, "set_view"):
             ds.set_view(recipe["augmentation"], recipe["aug_seed"])
@@ -508,7 +821,8 @@ class MemoryBank:
         torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = True, False
         try:
             stream = _FeatureStream(extractor, loader, self.device)
-            self.bank, self.meta = sequential_coreset(stream, recipe, self.device)
+            self.bank, self.meta = sequential_coreset(stream, recipe, self.device,
+                                                      stream_cache_dir=stream_cache_dir)
         finally:
             torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = flags
         return self
@@ -538,8 +852,10 @@ class MemoryBank:
         arithmetic identical to score_image; num_neighbors > 1 scores the mean
         distance to the k nearest bank rows, same smoothing as there); query
         rows are sliced so the rows x bank fp32 temporary stays under
-        `temp_budget` elements (the full 8 x 128 x 128 batch at input 1024
-        against a 4096 bank is 2.1 GB as one block)."""
+        `temp_budget` elements (65536-row steps against a 4096 bank, ~1.1 GB
+        fp32 each — a cdist block costs ~1.06x its output, measured; the GEMMs
+        are already bandwidth-saturated at this size, so the budget stays at
+        2^28 and the spare VRAM goes to the batch instead)."""
         B, D, h, w = f.shape
         x = f.permute(0, 2, 3, 1).reshape(B * h * w, D)
         step = max(1, temp_budget // max(1, self.bank.shape[0]))

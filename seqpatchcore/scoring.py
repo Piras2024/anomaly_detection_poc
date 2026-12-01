@@ -24,10 +24,13 @@ docstring): latency measures model forward + k-NN scoring + map aggregation
 only — PNG decode, rotation warp, crop, resize and tensor prep are excluded
 (the prep-time rule exemption). Batched forward and batched k-NN + GPU
 upsampling are attributed evenly across their images (time / batch size,
-plus each image's own smoothing time); the loader's batch is size-scaled
-(patchcore.poc_image_loader: 8 @ input_size 1024, ~quadratically smaller for
-larger sizes, 3 @ 1696), so cross-config latency comparisons confound batch
-size. The FIRST scored image of every `score_rows` call
+plus each image's own smoothing time); the loader's batch is size- and
+layer-scaled (patchcore.forward_batch_size: up to 24 @ input_size 1024 for
+the layer2-first designs, the known-good 8/3 for the stride-4 L123 designs at
+1024/1696), so cross-config latency comparisons confound batch size; the
+prep pipeline itself runs in the loader's worker processes
+(patchcore.LOADER_WORKERS), outside the measured window. The FIRST scored
+image of every `score_rows` call
 (one bucket = one call) is warmup and carries NaN latency, in both modes.
 
 Dispatch on cfg["tiling"]: the global path (dataset -> loader -> batched
@@ -167,7 +170,8 @@ def _score_rows_global(rows, root, extractor, bank, cfg, poc):
     the first record is applied once in score_rows."""
     S = cfg["input_size"]
     loader = poc_image_loader(rows, S, root, rotation=bool(cfg["rotation"]),
-                              prep_variant=bank.meta.get("prep_variant", "none"))
+                              prep_variant=bank.meta.get("prep_variant", "none"),
+                              layers=tuple(cfg["layers"]))
     out = []
     for x, idx in tqdm(loader, desc="score", unit="img", leave=False):
         t0 = time.perf_counter()
@@ -188,6 +192,11 @@ def _score_rows_global(rows, root, extractor, bank, cfg, poc):
                         "cmap": m,
                         "latency_ms": (forward_s / f.shape[0]
                                        + knn_s / f.shape[0] + smooth_s) * 1000.0})
+        # batch n's GPU tensors are dead once the per-image loop ends: drop them
+        # before batch n+1's forward — the design's batch caps sit at the VRAM
+        # ceiling with nothing else resident (f alone is ~3.8 GiB at 36 @ 768
+        # L12), so the previous batch must not survive into the next forward
+        del f, up, maps, x
     return out
 
 
