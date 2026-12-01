@@ -4,12 +4,15 @@
 One module owns the pixel-level baseline's region geometry so the notebook
 generations stop drifting. The public surface: `region_masks` (per-image
 native-resolution masks), `median_template` (the canonical median template of
-the training-good), `med_diff_score` (absolute difference from the median
-template, smoothed, aggregated under a mask), `region_variant_mask` (the
-composed scoring mask for the study's single variant: anelli =
-anello_esterno | anello_interno) and `project_masks` (the same two masks
-recomputed geometrically on the model's map grid — both rings, no native-mask
-input). Only notebooks and tests import it.
+the training-good), `median_scale_template` (the same seeded sample with its
+per-pixel MAD — the paired z-score denominator), `med_diff_score` (absolute
+difference from the median template, smoothed, aggregated under a mask),
+`med_zscore_map` / `med_zscore_score` (the z-score variant: the same
+difference normalized by the per-pixel MAD, same smoothing and aggregation),
+`region_variant_mask` (the composed scoring mask for the study's single
+variant: anelli = anello_esterno | anello_interno) and `project_masks` (the
+same two masks recomputed geometrically on the model's map grid — both rings,
+no native-mask input). Only notebooks and tests import it.
 
 The canonical rules encoded here (retiring the drifted in-notebook variants):
 the median template is the per-pixel median of a seeded sample of 32
@@ -88,6 +91,22 @@ def region_masks(row, img, r_in=0.90, r_out=1.06, h_in=0.25, h_out=0.34,
             "anello_interno": (rr >= h_in * r) & (rr <= h_out * r)}
 
 
+def _sample_crops(rows, root, rotation, n_median, seed):
+    """The canonical train-good sample's decoded crops: (subset == "good") &
+    (split == "train") with the frame-clipped rows excluded, `n_median` rows
+    sampled with `seed` (n_median=None uses every train-good row);
+    rotation=False decodes each crop as stored, rotation=True through the
+    prep seam (load_frame -> the framing aligned loader). One definition for
+    both templates: the median and its MAD must describe the same population,
+    so a caller can never pair a median of one sample with a scale of
+    another."""
+    train_good = rows[(rows.subset == "good") & (rows.split == "train")
+                      & ~rows.frame_clipped]
+    sample = train_good if n_median is None else train_good.sample(n_median, random_state=seed)
+    return [load_frame(Path(root) / row.rel_path, row, rotation=rotation)
+            for _, row in sample.iterrows()]
+
+
 def median_template(rows, root, rotation=False, n_median=32, seed=42):
     """Per-pixel median template of the training-good: `n_median` rows sampled
     with `seed` (canonical 32 / 42) from (subset == "good") & (split ==
@@ -99,21 +118,66 @@ def median_template(rows, root, rotation=False, n_median=32, seed=42):
     scores against a rotated reference. Each row's registered rect is applied
     by the seam; a row without one (the NaN sentinel) contributes its full
     frame."""
-    train_good = rows[(rows.subset == "good") & (rows.split == "train")
-                      & ~rows.frame_clipped]
-    sample = train_good.sample(n_median, random_state=seed)
-    crops = [load_frame(Path(root) / row.rel_path, row, rotation=rotation)
-             for _, row in sample.iterrows()]
-    return np.median(np.stack(crops), axis=0)
+    return np.median(np.stack(_sample_crops(rows, root, rotation, n_median, seed)),
+                     axis=0)
 
 
-def med_diff_score(img, med, mask, sigma):
+def median_scale_template(rows, root, rotation=False, n_median=32, seed=42):
+    """Per-pixel robust scale of the training-good, paired with the median
+    template: the MAD about the per-pixel median of the SAME seeded sample
+    `median_template` builds (same n_median / seed / frame-clipped exclusion,
+    same rotation state), so the z-score numerator and denominator describe
+    one population — a zone systematically variable across the train-good
+    (edges, session illumination) is tolerated in proportion to its observed
+    variability, a defect exceeding local train variability is not.
+    n_median=None uses every train-good row. Returns (med, mad), both (H, W)
+    float32 — the 0-255 range and its .5 medians are exact in float32, and
+    the float32 stack keeps the large-n_median cost affordable (the stack is
+    freed before the MAD's own partition, halving the peak). One pass, each
+    sampled row is loaded once for both statistics."""
+    stack = np.stack(_sample_crops(rows, root, rotation, n_median, seed)).astype(np.float32)
+    med = np.median(stack, axis=0)
+    d = np.abs(stack - med)
+    del stack
+    return med, np.median(d, axis=0)
+
+
+def med_diff_score(img, med, mask, sigma, agg="max"):
     """Score of one image against the median template: the max under `mask`
-    of the gaussian-smoothed (sigma px) absolute difference. The region
-    variants come from composing this with `region_masks` through
+    of the gaussian-smoothed (sigma px) absolute difference. agg="q999" cuts
+    the hot tail instead: the 99.9th in-mask quantile of the same map — a
+    single hot pixel or a 1-2 px registration glitch no longer makes the
+    score (on the real anelli masks, ~10^5-10^6 in-mask pixels, the cut drops
+    the top few hundred), while a defect-sized hot region survives it. The
+    region variants come from composing this with `region_masks` through
     `region_variant_mask` — anelli is anello_esterno | anello_interno."""
+    if agg not in ("max", "q999"):
+        raise ValueError(f"unknown agg {agg!r}; use 'max' or 'q999'")
     d = ndimage.gaussian_filter(np.abs(img.astype(np.float32) - med), sigma)
+    if agg == "q999":
+        return float(np.quantile(d[mask], 0.999))
     return float(d[mask].max())
+
+
+def med_zscore_map(img, med, mad, sigma, mad_floor=1.0):
+    """Full smoothed z map of one image against the paired templates: |img -
+    med| divided by the per-pixel MAD floored at `mad_floor` intensity units
+    (constant train zones hold MAD 0 and take the floor instead of a null
+    divisor), then the same gaussian smoothing `sigma` px as med_diff_score.
+    The z map reads in train-variability units — a zone where the train-good
+    varies by MAD 30 with a diff of 60 scores 2.0, the same diff on a constant
+    train zone scores 60.0. `med_zscore_score` is its max under a mask."""
+    z = np.abs(img.astype(np.float32) - med) / np.maximum(mad, mad_floor)
+    return ndimage.gaussian_filter(z, sigma)
+
+
+def med_zscore_score(img, med, mad, mask, sigma, mad_floor=1.0):
+    """Score z-score: the max under `mask` of `med_zscore_map` — the
+    med_diff_score aggregation with the MAD-normalized numerator. The
+    aggregation stays the max so the z variant changes one variable (the
+    denominator) against the historical baseline; a quantile aggregation is
+    the follow-up knob, not this function's default."""
+    return float(med_zscore_map(img, med, mad, sigma, mad_floor)[mask].max())
 
 
 def region_variant_mask(masks, variant):

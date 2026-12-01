@@ -5,12 +5,15 @@ black-box through pixel_baseline's template + scoring surface.
 The template is the per-pixel median of a seeded train-good sample with the
 frame-clipped rows excluded, built per rotation state (rotation=True through
 the aligned loader). The scorer is the max under the mask of the gaussian-
-smoothed absolute difference. The anelli variant composes the scorer with the
-pure-geometry masks from region_masks through region_variant_mask (anelli =
-anello_esterno | anello_interno). Every assertion is independent oracle
-arithmetic — uniform plateaus, the exact 90-degree warp, per-pixel medians of
-constant frames — never the code's own pipeline. No GPU, no dataset, no real
-images."""
+smoothed absolute difference. The z-score variant pairs the SAME seeded
+sample's per-pixel MAD with that median (median_scale_template, one pass,
+one population) and normalizes the difference by it before the same
+smoothing and max (med_zscore_map / med_zscore_score). The anelli variant
+composes the scorer with the pure-geometry masks from region_masks through
+region_variant_mask (anelli = anello_esterno | anello_interno). Every
+assertion is independent oracle arithmetic — uniform plateaus, the exact
+90-degree warp, per-pixel medians of constant frames — never the code's own
+pipeline. No GPU, no dataset, no real images."""
 import tempfile
 from pathlib import Path
 
@@ -18,7 +21,14 @@ import numpy as np
 import pandas as pd
 from PIL import Image
 
-from pixel_baseline import med_diff_score, median_template, region_masks, region_variant_mask
+try:
+    from pytest import raises
+except ImportError:
+    from mini_pytest import raises
+
+from pixel_baseline import (med_diff_score, med_zscore_map, med_zscore_score,
+                            median_scale_template, median_template,
+                            region_masks, region_variant_mask)
 
 FRAME = 200
 CROP = (10, 12, 180)                    # crop_x, crop_y, crop_w -> 180x180 crops
@@ -80,6 +90,83 @@ def test_med_diff_score_smooths_the_difference():
     neighbour = np.zeros((41, 41), bool)
     neighbour[20, 21] = True
     assert med_diff_score(img, med, neighbour, 2.0) > 0.0  # neighbour got energy
+
+
+def test_scale_template_pairs_the_median_sample():
+    # One pass, one sample: on the all-5-of-5 grays fixture the paired median
+    # equals median_template's exactly and the MAD is the median absolute
+    # deviation of the five grays about 190 -- (90, 60, 0, 30, 65) -> 60.
+    # A sample mismatch between med and mad would show up as a wrong MAD.
+    # n_median=None is the whole pool: the 5 kept rows, the same statistics.
+    grays = [250, 100, 130, 190, 220, 255]
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        uniform_frames(root, grays)
+        rows = template_rows(len(grays), frame_clipped=[0])
+        med_ref = median_template(rows, root, n_median=5, seed=42)
+        med, mad = median_scale_template(rows, root, n_median=5, seed=42)
+        med_all, mad_all = median_scale_template(rows, root, n_median=None)
+    assert med.shape == (CROP[2], CROP[2])
+    assert np.array_equal(med, med_ref)
+    assert np.all(mad == 60.0)
+    assert np.array_equal(med_all, med)
+    assert np.all(mad_all == 60.0)
+
+
+def test_med_zscore_map_normalizes_by_the_mad():
+    # Same raw difference (20) on two zones: on MAD 10 the z is exactly 2.0,
+    # on the constant zone (MAD 0) the floor takes over -- 20/2.0 = 10.0 with
+    # the explicit floor, 20/1.0 = 20.0 with the default mad_floor=1.0. The
+    # raw |img - med| map cannot tell the two zones apart; the z map can.
+    med = np.full((60, 80), 100.0)
+    mad = np.full((60, 80), 10.0)
+    mad[:30, :] = 0.0                    # constant train zone: MAD 0 -> floor
+    img = np.full((60, 80), 120, np.uint8)
+    z = med_zscore_map(img, med, mad, sigma=0.0, mad_floor=2.0)
+    assert abs(float(z[40, 40]) - 2.0) < 1e-6
+    assert abs(float(z[10, 40]) - 10.0) < 1e-6
+    z_default = med_zscore_map(img, med, mad, sigma=0.0)
+    assert abs(float(z_default[10, 40]) - 20.0) < 1e-6
+
+
+def test_med_zscore_score_is_the_masked_max_of_the_map():
+    # Same oracle geometry as the med_diff scorer test, in z units at a
+    # uniform MAD 30: the in-mask defect's plateau (raw diff 60) is exactly
+    # 2.0; the out-of-mask defect (raw diff 150) would be 5.0, so only the
+    # mask keeps it out of the score.
+    med = np.full((80, 100), 100.0)
+    mad = np.full((80, 100), 30.0)
+    img = np.full((80, 100), 100, np.uint8)
+    img[30:50, 40:60] = 160              # diff-60 defect inside the mask
+    img[65:80, 0:12] = 250               # stronger diff-150 defect far outside
+    mask = np.zeros((80, 100), bool)
+    mask[25:55, 35:65] = True
+    assert abs(med_zscore_score(img, med, mad, mask, 2.0) - 2.0) < 1e-6
+
+
+def test_med_diff_score_q999_cuts_the_hot_tail():
+    # sigma=0 keeps the oracle exact: the map IS |img - med|. 10^4 in-mask
+    # pixels all at diff 60 except 3 hot outliers at diff 250: the max is 250
+    # (one hot pixel makes the historical score), while the q999 cut drops
+    # the top 0.1% (10 px of 10^4, the 3 hot included) and lands on the
+    # plateau -- exactly 60.
+    med = np.full((120, 120), 5.0)
+    img = np.full((120, 120), 65, np.uint8)       # diff 60 everywhere
+    img[20, 20] = 255                             # 3 hot outliers, diff 250
+    img[20, 21] = 255
+    img[21, 20] = 255
+    mask = np.zeros((120, 120), bool)
+    mask[10:110, 10:110] = True                   # 10^4 in-mask pixels
+    assert abs(med_diff_score(img, med, mask, 0.0, agg="max") - 250.0) < 1e-6
+    assert abs(med_diff_score(img, med, mask, 0.0, agg="q999") - 60.0) < 1e-6
+
+
+def test_med_diff_score_rejects_unknown_agg():
+    med = np.full((10, 10), 100.0)
+    img = np.full((10, 10), 100, np.uint8)
+    mask = np.ones((10, 10), bool)
+    with raises(ValueError, match="unknown agg"):
+        med_diff_score(img, med, mask, 0.0, agg="p50")
 
 
 def variant_row():
