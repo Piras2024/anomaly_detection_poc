@@ -8,7 +8,11 @@ AUROC (validation-good as negatives, scraps as positives), F1-max,
 per-defect-family recall at the threshold, empirical FPR, latency
 (median/p95 over warm scoring passes), plus the good-score tail
 (p95/p99/max via tail_metrics — the runner composes it into metrics.json for
-train-good and validation-good).
+train-good and validation-good). The notebook-side operating-point readings
+live here too as pure helpers — operating_metrics (the gen_metrics twin),
+family_f1, group_labels and the FP/FN overlay selectors
+false_positives/false_negatives — one tested definition instead of six
+notebook kernels.
 
 Runs live in poc_output/runs/{timestamp}_{condition}_{config}/ with
 scores.csv + metrics.json; `latest_run_dir` picks a run dir by anchored
@@ -107,6 +111,75 @@ def recalibrate_f1max(res):
     return dict(threshold=round(thr, 4), fpr=round(float((val >= thr).mean()), 4),
                 recall=round(float((scrap.score >= thr).mean()), 3),
                 auroc=round(float(roc_auc_score(y, s)), 4))
+
+
+def operating_metrics(scrap_scores, val_scores, threshold):
+    """Operating-point metrics for the notebook tables (the gen_metrics twin):
+    recall over ALL scrap scores — defect families together, untagged included
+    — plus precision and F1 at one Operating threshold (glossary). The pooled
+    negative pool is the validation-good scores: fp = val-good at or above the
+    threshold, rejection at s >= t (the study's rule). rec is NaN on an empty
+    scrap pool; F1 is 0.0 — never NaN — at zero alarms (tp = 0) or zero
+    rejects (tp + fp = 0). Values rounded to 3 decimals like the run metrics.
+    Pure array-level read (scores or arrays in, dict out): no frame, no I/O,
+    no verdict — the operator's eyeball reading stays the only decision."""
+    scrap = np.asarray(scrap_scores, dtype=float)
+    val = np.asarray(val_scores, dtype=float)
+    tp, fp = int((scrap >= threshold).sum()), int((val >= threshold).sum())
+    rec = tp / scrap.size if scrap.size else float("nan")
+    prec = tp / (tp + fp) if tp + fp else float("nan")
+    # zero alarms (tp = 0) or zero rejects (tp + fp = 0): F1 = 0, never NaN
+    f1 = 2 * prec * rec / (prec + rec) if tp and tp + fp else 0.0
+    return {"rec_scrap": round(rec, 3), "prec": round(prec, 3), "f1": round(f1, 3)}
+
+
+def family_f1(defect_scores, val_scores, threshold):
+    """F1 of one defect family against validation-good at one Operating
+    threshold (the f1_family twin): fp = the val-good scores at or above the
+    threshold — shared by every family of the operating point, the pooled
+    negative pool — tp = the family's defect scores at or above it, rejection
+    at s >= t. F1 = 0.0 at zero alarms or zero rejects (never NaN), the
+    operating_metrics convention; rounded to 3 decimals. Array-level: the
+    caller slices the family (scrap[scrap.defect == d].score), the frame stays
+    caller-side."""
+    d = np.asarray(defect_scores, dtype=float)
+    val = np.asarray(val_scores, dtype=float)
+    tp, fp = int((d >= threshold).sum()), int((val >= threshold).sum())
+    rec = tp / d.size if d.size else float("nan")
+    prec = tp / (tp + fp) if tp + fp else float("nan")
+    return round(2 * prec * rec / (prec + rec), 3) if tp and tp + fp else 0.0
+
+
+def group_labels(res):
+    """Reading-group labels for a scores frame (glossary: Gray-zone,
+    validation-good): scrap rows carry their defect tag, every other
+    validation-bucket row is good(val), everything else — test-good and the
+    gray bucket — is gray. Aligned to the frame's index so the caller assigns
+    it straight back: res["group"] = evaluation.group_labels(res)."""
+    return pd.Series(np.where(res.subset == "scrap", res.defect,
+                              np.where(res.bucket == "val", "good(val)", "gray")),
+                     index=res.index)
+
+
+def false_positives(res, score, threshold):
+    """False-positive overlay picks: the validation-good rows (bucket val,
+    subset good — the pooled negatives) scoring at or above the Operating
+    threshold, loudest first (score descending). `score` is the score column's
+    name (the variant: masked_max, ...) — the selectors know nothing of
+    variants; the rows are exactly the fp operating_metrics counts, in
+    reading order."""
+    good = res[(res.bucket == "val") & (res.subset == "good")]
+    return good[good[score] >= threshold].sort_values(score, ascending=False)
+
+
+def false_negatives(res, score, threshold):
+    """False-negative overlay picks: the test scrap rows (bucket test, subset
+    scrap — real defects, no alarm) scoring below the Operating threshold,
+    most severe miss first (score ascending). `score` is the score column's
+    name (the variant: masked_max, ...); the rows are the missed rejects of
+    the operating point, in reading order."""
+    scrap = res[(res.bucket == "test") & (res.subset == "scrap")]
+    return scrap[scrap[score] < threshold].sort_values(score)
 
 
 def val_good_scores(res):

@@ -1,39 +1,46 @@
 ---
 name: fp-pass
-description: Demote false positives from a PatchCore notebook's §7 overlay pass into borderline (or qa_excluded for geometry-broken rings): resolve the FP filenames, re-key manifest/framing in place, move the files, re-pin RESPLIT_GOOD_COUNTS and the test replicas, run the suite. Use when asked to "move false positives", "demote to borderline", "FP pass", or to move specific §7-ranked FPs to another folder.
+description: Demote §7-ranked false positives (cell 20) or false negatives (cell 21) from a PatchCore notebook's overlay pass into borderline (or qa_excluded for geometry-broken rings): read the printed FP/FN name list, verify in the manifest, re-key manifest/framing in place, move the files, re-pin RESPLIT_GOOD_COUNTS and the test replicas, run the suite. Use when asked to "move false positives/negatives", "demote to borderline", "FP/FN pass", or to move specific §7-ranked FPs/FNs to another folder.
 ---
 
-# FP pass: demote §7 false positives
+# FP pass: demote §7 false positives / false negatives
 
 One ritual, in order. Every pass reads its input off a **saved, executed notebook's
-§7 overlays** (cell 20) — the print line names the bank, variant, soglia and counts;
-never assume the variant, the best-masked selection flips between runs
-(`masked_toppct` ↔ `masked_max`).
+§7 overlays** — cell 20 lists the FPs (descending score), cell 21 the FNs
+(ascending score: top row = closest to threshold); the print line names the bank,
+variant, soglia and counts; never assume the variant, the best-masked selection
+flips between runs (`masked_toppct` ↔ `masked_max`).
 
-"First / second / third FP" = `fp_pick` order: descending score, top row first.
+"First / second / third FP or FN" = the figure's top-row-first order, i.e. the
+printed `FP #1, FP #2, …` / `FN #1, FN #2, …` list order.
 
-## 1. Collect the FP list
+## 1. Collect the FP/FN list
 
-Extract cell 20's `image/png` output from the saved notebook (base64 → PIL), crop
-the left quarter of each row band, and read the titles: `good(val) | <variant>
-<score> (ALLARME) | bank <bank>` plus the filename. The filename is truncated to
-**60 chars** — a prefix, not a full name.
+Read the cells' stream output: the count line ("N falsi positivi su M good di
+validazione" / "N falsi negativi su M scrap") followed by the printed list
+`FP #i | <score> | <full rel_path>` (cell 20) or `FN #i | …` (cell 21) — full
+rel_paths, no OCR, no truncation.
 
-Completion criterion: the print-line count ("N falsi positivi su M good di
-validazione") matches the number of rows read.
+Notebooks printed before the name list existed (sources edited 2026-12-01) have
+no list: extract cell 20/21's `image/png` output (base64 → PIL), crop the left
+quarter of each row band, read the titles, and prefix-match — the filename in
+the title is truncated to **60 chars**.
+
+Completion criterion: the print-line count matches the number of listed rows.
 
 ## 2. Resolve to exact rel_paths
 
-Prefix-match each truncated filename against in-POC `non_forate` good rows in
-`poc_output/manifest.csv` (`condition=non_forate, subset=good, in_poc=true`).
-Then verify every hit: drawn-val in `split_assignments_image_seed42.csv`
-(same folder as this SKILL.md — moved out of `poc_output/`)
-(`fp_pick` is drawn-val only), file exists, not already borderline.
+The printed list already carries the full rel_path. Verify every hit against
+in-POC rows in `poc_output/manifest.csv` (FPs: `condition=<cond>, subset=good,
+in_poc=true`; FNs: `subset=scrap`): rel_path matches the manifest row, drawn-split
+membership in the notebook's own `poc_output/split_assignments_image_seed<SEED>.csv`
+(SPLIT_SEED is in cell 5's output — `fp_pick` is drawn-val only; scrap FNs stay
+`test`), file exists, not already borderline.
 
-Same-prefix siblings (same tray+Pos, different timestamp) cannot be disambiguated
-from the title — the visible tail is identical. Disambiguate by drawn-val
-membership in the split CSV (exactly one sibling is drawn-val), falling back to
-re-scoring the candidates against the bank if the split does not separate them.
+Only for legacy notebooks without the printed list (title truncated to 60 chars):
+prefix-match the basename and disambiguate same-prefix siblings (same tray+Pos,
+different timestamp) by drawn-split membership, falling back to re-scoring the
+candidates against the bank if the split does not separate them.
 
 Completion criterion: every FP maps to exactly one verified rel_path. A mismatch
 against the print-line count is a stop-and-reread, not a guess.

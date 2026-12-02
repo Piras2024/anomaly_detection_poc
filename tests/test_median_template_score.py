@@ -39,6 +39,9 @@ V_BBOX = (140.0, 110.0, 600.0)          # bbox_x, bbox_y, bbox_d (full frame)
 VX = V_BBOX[0] + V_BBOX[2] / 2 - V_CROP[0]   # piece center in crop coords: 420.0
 VY = V_BBOX[1] + V_BBOX[2] / 2 - V_CROP[1]   # 380.0
 VR = V_BBOX[2] / 2                      # 300.0
+# The geometry the variant piece is scored on: explicit, like every caller —
+# the library takes the fractions as required keyword-only arguments.
+V_GEOM = dict(r_in=0.90, r_out=1.06, h_in=0.25, h_out=0.34)
 
 
 def write_frame(path, arr):
@@ -211,7 +214,7 @@ def test_region_variants_score_through_region_masks():
                             (dict(ring=True, spot=True), 150.0),
                             (dict(bar=True), 0.0)]:
         img = variant_piece(**piece)
-        masks = region_masks(variant_row(), img)
+        masks = region_masks(variant_row(), img, **V_GEOM)
         anelli = region_variant_mask(masks, "anelli")
         assert abs(med_diff_score(img, med, anelli, 2.0) - expected) < 1e-6
 

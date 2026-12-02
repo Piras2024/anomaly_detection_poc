@@ -33,6 +33,9 @@ R = BBOX[2] / 2                          # 640.0
 SIGMA = 4.0                              # the map's gaussian sigma (score_sigma)
 R_IN, R_OUT = 0.90, 1.06
 H_IN, H_OUT = 0.25, 0.34
+# The geometry is the test's explicit choice: the library takes the fractions
+# as required keyword-only arguments (no defaults to lean on).
+GEOM = dict(r_in=R_IN, r_out=R_OUT, h_in=H_IN, h_out=H_OUT)
 
 KEYS = {"anello_esterno", "anello_interno"}
 
@@ -65,7 +68,7 @@ def check_ring_flips(proj, s):
 
 
 def test_projection_dict_is_exactly_the_two_rings():
-    proj = project_masks(manifest_row(), piece_image(), INPUT, SIGMA)
+    proj = project_masks(manifest_row(), piece_image(), INPUT, SIGMA, **GEOM)
     assert set(proj) == KEYS                # nothing else in it: no satellite key
     for m in proj.values():
         assert m.dtype == bool
@@ -79,14 +82,14 @@ def test_projection_dict_is_exactly_the_two_rings():
 def test_both_rings_flip_at_the_geometry_radii_on_1696_to_448():
     # Clean piece: the flip probes are pure ring geometry about the scaled
     # center.
-    proj = project_masks(manifest_row(), piece_image(), INPUT, SIGMA)
+    proj = project_masks(manifest_row(), piece_image(), INPUT, SIGMA, **GEOM)
     check_ring_flips(proj, S)
 
 
 def test_both_rings_flip_at_the_geometry_radii_on_1696_to_768():
     # The c6 shape: 1696->768, also non-integer — one knob, the same native
     # geometry re-lands at the scaled coordinates.
-    proj = project_masks(manifest_row(), piece_image(), 768, SIGMA)
+    proj = project_masks(manifest_row(), piece_image(), 768, SIGMA, **GEOM)
     assert all(m.shape == (768, 768) for m in proj.values())
     check_ring_flips(proj, 768 / SIZE)
 
@@ -98,7 +101,7 @@ def test_dark_hole_inside_a_band_is_not_removed_on_the_map_grid():
     # center stays in too.
     hx, hy = CX + 0.28 * R, CY
     proj = project_masks(manifest_row(), piece_image(holes=[(30, hx, hy)]),
-                         INPUT, SIGMA)
+                         INPUT, SIGMA, **GEOM)
     assert proj["anello_interno"][int(round(hy * S)), int(round(hx * S))]
     assert proj["anello_interno"][int(round(hy * S)), int(round((2 * CX - hx) * S))]
 
@@ -110,7 +113,7 @@ def test_retired_satellite_knobs_cannot_come_back():
     for retired in ("sat_margin_px", "hole_gray_max", "downscale", "bleed_sigma"):
         try:
             project_masks(manifest_row(), piece_image(), INPUT, SIGMA,
-                          **{retired: 1})
+                          **GEOM, **{retired: 1})
         except TypeError as e:
             assert retired in str(e), (retired, str(e))
         else:
@@ -123,4 +126,4 @@ def test_retired_nearest_sampling_path_cannot_come_back():
     # [::k]-style nearest-sampling disagreement cannot exist.
     with raises(TypeError, match="masks"):
         project_masks(masks={"anello_esterno": None}, row=manifest_row(),
-                      img=piece_image(), input_size=INPUT, sigma=SIGMA)
+                      img=piece_image(), input_size=INPUT, sigma=SIGMA, **GEOM)

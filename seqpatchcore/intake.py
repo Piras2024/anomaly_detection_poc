@@ -386,7 +386,41 @@ def build_merged_manifest(manifest, seed=42):
 # -> 531, val 308 unchanged), forate untouched. Verified manifest/disk
 # consistent (0 rel_path missing, no duplicates, 2005 rows, framing
 # re-keyed in place).
-RESPLIT_GOOD_COUNTS = {"forate": 619, "non_forate": 839}
+# Re-pinned 2026-12-01 (fifth §7 FP pass on the re-executed non_forate
+# masked_only twin, first two FPs only — fp_pick masked8192 · masked_toppct,
+# soglia 18.71 @ FPR 2%, read off the saved notebook's §7 overlays): 2 more
+# on-disk-train good demoted to borderline (scores 19.7 and 19.2), both in
+# tray AR230505134204 (Pos103 and Pos102), re-keyed into
+# dataset/non_forate/borderline in place — non_forate 839 -> 837 (train 531
+# -> 529, val 308 unchanged), forate untouched. Verified manifest/disk
+# consistent (0 rel_path missing, no duplicates, 2005 rows, framing
+# re-keyed in place).
+# Re-pinned 2026-12-01 (§7 FN pass on the re-executed non_forate masked_only
+# twin, first two FNs only — the top rows of cell 21's ascending-score
+# listing, soglia 18.71 @ FPR 2%, read off the saved notebook's §7
+# overlays): 2 scrap demoted to borderline (scores 17.2 and 17.4, both
+# graffio in tray AR230524153008 — Pos3 the dubbio-tagged one, Pos12),
+# re-keyed into dataset/non_forate/borderline in place — non_forate scrap
+# 125 -> 123 (graffio 6 -> 4), good 837 untouched, forate untouched.
+# Verified manifest/disk consistent (0 rel_path missing, no duplicates,
+# 2005 rows, framing re-keyed in place).
+# Re-pinned 2026-12-01 (§7 pass on the re-executed non_forate masked_only
+# twin — first FP of cell 20's printed list plus fifth FN of cell 21's,
+# soglia 18.84 @ FPR 2%): the FP (score 19.2, on-disk-train good in tray
+# AR230505134204, Pos166) demoted to borderline — non_forate 837 -> 836
+# (train 529 -> 528, val 308 unchanged); the FN (score 18.4, graffio scrap
+# in tray AR230524145022, Pos92) demoted to borderline — non_forate scrap
+# 123 -> 122 (graffio 4 -> 3). Verified manifest/disk consistent (0
+# rel_path missing, no duplicates, 2005 rows, framing re-keyed in place).
+# Re-pinned 2026-12-01 (§7 FP pass on the re-executed non_forate masked_only
+# twin, first and fourth FPs of cell 20's printed list — soglia 18.79 @ FPR
+# 2%): 2 good demoted to borderline (scores 20.9 and 19.1) — both
+# on-disk-val, the first on this twin, trays AR230613095134 (Pos150) and
+# AR231025122859 (Pos153) — re-keyed into dataset/non_forate/borderline in
+# place — non_forate 836 -> 834 (train 528 unchanged, val 308 -> 306).
+# Verified manifest/disk consistent (0 rel_path missing, no duplicates, 2005
+# rows, framing re-keyed in place).
+RESPLIT_GOOD_COUNTS = {"forate": 619, "non_forate": 834}
 
 RESPLIT_MIN_VAL_GOOD = 50
 

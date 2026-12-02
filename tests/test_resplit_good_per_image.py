@@ -7,7 +7,7 @@ Black-box through the per-image seam resplit_good_per_image(manifest,
 condition, seed, val_frac), verified through the split_rows selection the
 runner consumes. The fixture is the same spec-shaped replica of the verified
 in-POC data at the real pinned counts — forate 4 good trays 50/187/191/193
-= 619, non_forate 9 good trays 2/2/35/51/68/134/185/167/195 = 839 (re-pinned
+= 619, non_forate 9 good trays 2/2/35/50/68/134/182/167/194 = 834 (re-pinned
 2026-11-30: the fp/fn pass demoted val-good rows only, the image-split twin's
 FP pass then demoted 10 drawn-val rows the on-disk split marks train;
 re-pinned 2026-12-01: the second and third §7 FP passes demoted 10 more each,
@@ -33,10 +33,24 @@ first (score 25.1) a ring severely out of position, now
 qa_excluded/out_of_position and out of the in-POC pool, the second and
 third demoted to borderline — train 536 -> 533 on disk; a fourth §7 FP
 pass (masked_max, soglia 16.22) the same day 2 more, both on-disk-train
-— train 533 -> 531 on disk),
+— train 533 -> 531 on disk; a fifth §7 FP pass (masked_toppct, soglia
+18.71 @ FPR 2%) the same day the first two FPs, 2 more both
+on-disk-train in tray AR230505134204 (Pos103 score 19.7, Pos102 score
+19.2) — train 531 -> 529 on disk; a §7 FN pass on the same twin the
+same day the first two FNs, 2 scrap demoted to borderline — both
+graffio in tray AR230524153008, scraps 125 -> 123 (graffio 6 -> 4) on
+disk; a §7 pass on the re-executed twin the same day the first FP of
+the printed list plus the fifth FN — the FP (score 19.2) on-disk-train
+good in tray AR230505134204 (Pos166), train 529 -> 528 on disk, the FN
+(score 18.4) a graffio scrap in tray AR230524145022, scraps 123 -> 122
+(graffio 4 -> 3) on disk; a §7 FP pass on the same twin the same day
+the first and fourth FPs of the printed list, 2 more good demoted to
+borderline (scores 20.9 and 19.1) — both on-disk-val, the first on this
+twin, trays AR230613095134 (Pos150) and AR231025122859 (Pos153) —
+train 528 unchanged, val 308 -> 306 on disk),
 one frame-clipped good per condition counted in exactly as prep counted them;
 scraps forate ammaccatura 59 / bave 91 / graffio 27 = 177, non_forate
-untagged 100 / ammaccatura 18 / graffio 6 / bave 1 = 125, all split=test;
+untagged 100 / ammaccatura 18 / graffio 3 / bave 1 = 122, all split=test;
 gray 39 + 61; one
 qa-excluded row per condition. The draw under test is one
 seeded permutation of the condition's good rows (sorted by rel_path first,
@@ -60,11 +74,11 @@ HEADER = ["filename", "rel_path", "orig_rel_path", "condition", "subset", "defec
 # in the replica's first-appearance order, plus today's historical val trays.
 FORATE_GOOD = {"F_A": 48, "F_B": 187, "AR230524155335": 191, "F_D": 193}
 FORATE_HIST_VAL = {"AR230524155335"}
-NON_FORATE_GOOD = {"N_A": 2, "N_B": 2, "N_C": 35, "N_D": 51, "N_E": 68,
-                   "N_F": 134, "N_G": 185, "N_H": 167, "N_I": 195}
-NON_FORATE_HIST_VAL = {"N_A", "N_D", "N_E", "N_I"}  # 2+51+68+195 = 316
+NON_FORATE_GOOD = {"N_A": 2, "N_B": 2, "N_C": 35, "N_D": 50, "N_E": 68,
+                   "N_F": 134, "N_G": 182, "N_H": 167, "N_I": 194}
+NON_FORATE_HIST_VAL = {"N_A", "N_D", "N_E", "N_I"}  # 2+50+68+194 = 314
 FORATE_SCRAPS = {"ammaccatura": 59, "bave": 91, "graffio": 27}
-NON_FORATE_SCRAPS = {"untagged": 100, "ammaccatura": 18, "graffio": 6, "bave": 1}
+NON_FORATE_SCRAPS = {"untagged": 100, "ammaccatura": 18, "graffio": 3, "bave": 1}
 
 
 def row(rel_path, condition, subset, split, tray, defect="untagged",
@@ -210,7 +224,7 @@ def test_in_poc_good_outside_train_val_passes_through_undrawn():
 
 def test_conservation_rows_columns_and_only_condition_good_changed():
     man = replica_manifest()
-    for cond, pinned in (("forate", 619), ("non_forate", 839)):
+    for cond, pinned in (("forate", 619), ("non_forate", 834)):
         resplit = intake.resplit_good_per_image(man, cond, 1, VAL_FRAC)
         assert len(resplit) == len(man)  # nothing created, nothing lost
         assert list(resplit.columns) == HEADER  # column list preserved exactly

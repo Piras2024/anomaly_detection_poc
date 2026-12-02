@@ -21,17 +21,19 @@ is the retired buggy one), with one template per rotation state —
 rotation=False decodes the crops as stored, rotation=True loads them through
 the existing aligned loader per the prep-time rule, so a rotated comparison
 scores against a rotated reference; anello_esterno is the ring between the
-inner and outer radius fractions (0.90–1.06) of the per-image piece radius,
-anello_interno the band between h_in and h_out (0.25–0.34 r, equivalent to
-[1.00, 1.36] × the measured hole edge at ≈ 0.25 r, entirely on the rim
-surface) — both pure geometry about the piece center: image content (dark
+inner and outer radius fractions (r_in–r_out) of the per-image piece radius,
+anello_interno the band between h_in and h_out r about the piece center —
+both pure geometry about the piece center: image content (dark
 pixels, components) never influences a region mask (the content-based faccia
 and bordino variants are retired). The satellite exclusion retired
 2026-11-27: the rings are geometric and the satellites live outside them
 (0/726 exclusion disks intersect either band on 213 val-good forate), so
-nothing is excluded. Every knob is a named parameter with the canonical
-default, and the fallback radius is the recorded ~730 value as an explicit
-parameter, never derived from the framing cache at runtime.
+nothing is excluded. The geometry fractions (r_in, r_out, h_in, h_out) are
+required keyword-only parameters — the library owns the mask mechanism, the
+experiment owns the values, and there is no canonical default for a notebook
+knob to drift against — while the fallback radius is the recorded ~730 value
+as an explicit parameter with its default, never derived from the framing
+cache at runtime.
 
 Masks live on the prep-time-rule frame the caller passes in: the decoded
 (aligned) crop at native resolution. The manifest row's bbox columns are
@@ -63,7 +65,7 @@ def _piece_center(row, w, h, fallback_radius):
     return w / 2, h / 2, fallback_radius
 
 
-def region_masks(row, img, r_in=0.90, r_out=1.06, h_in=0.25, h_out=0.34,
+def region_masks(row, img, *, r_in, r_out, h_in, h_out,
                  fallback_radius=730.0):
     """Per-image region masks for one manifest row + its decoded prep-time
     crop: a dict of two boolean masks shaped like `img` —
@@ -71,8 +73,7 @@ def region_masks(row, img, r_in=0.90, r_out=1.06, h_in=0.25, h_out=0.34,
     - "anello_esterno": the outer ring, r_in * r <= rr <= r_out * r about the
       piece center;
     - "anello_interno": the inner geometric ring, h_in * r <= rr <=
-      h_out * r about the piece center — the band [1.00, 1.36] × the measured
-      central-hole edge at ≈ 0.25 r, entirely on the rim surface.
+      h_out * r about the piece center — a band on the rim surface.
 
     Pure geometry about the piece center: image content (dark pixels,
     components) never influences a region mask, so a defect cannot drag its
@@ -81,8 +82,9 @@ def region_masks(row, img, r_in=0.90, r_out=1.06, h_in=0.25, h_out=0.34,
     intersect either band on 213 val-good forate), so nothing is excluded.
     `r` is bbox_d / 2 from the row's framing columns; a row without a
     measured bbox (NaN bbox_d) builds the masks on the fixed crop rect with
-    `fallback_radius`. Knob defaults are the canonical constants: ring
-    fractions 0.90/1.06, band fractions 0.25/0.34, fallback radius 730."""
+    `fallback_radius`. The geometry fractions are required keyword-only
+    arguments owned by the experiment — the library states no ring constants;
+    only `fallback_radius` keeps its default, the recorded ~730 measurement."""
     h, w = img.shape
     cx, cy, r = _piece_center(row, w, h, fallback_radius)
     yy, xx = np.mgrid[0:h, 0:w]
@@ -193,8 +195,8 @@ def region_variant_mask(masks, variant):
     return masks["anello_esterno"] | masks["anello_interno"]
 
 
-def project_masks(row, img, input_size, sigma, r_in=0.90, r_out=1.06,
-                  h_in=0.25, h_out=0.34, fallback_radius=730.0):
+def project_masks(row, img, input_size, sigma, *, r_in, r_out, h_in, h_out,
+                  fallback_radius=730.0):
     """Projected region masks on the model's map grid: the same two-mask dict
     as `region_masks`, shaped (input_size, input_size), for masked PatchCore
     aggregation. `row` + crop `img` are the same manifest row + decoded
@@ -211,8 +213,9 @@ def project_masks(row, img, input_size, sigma, r_in=0.90, r_out=1.06,
     the inner between h_in and h_out.
 
     The satellite exclusion retired with the native masks (the rings are
-    geometric and the satellites live outside them). Knob defaults are the
-    canonical constants of `region_masks`."""
+    geometric and the satellites live outside them). The geometry fractions
+    are required keyword-only arguments, the same experiment-owned values the
+    caller passes to `region_masks` — no library defaults to drift against."""
     h, w = img.shape
     s = input_size / w
     cx, cy, r = _piece_center(row, w, h, fallback_radius)
